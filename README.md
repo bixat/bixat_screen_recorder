@@ -61,6 +61,7 @@ closed the system picker), or `failed`.
 | `onWebChunk`    | null    | **Web only.** Receives the recording in pieces while it records. See [Streaming the recording (web)](#streaming-the-recording-web). |
 | `keepWebChunks` | true    | **Web only.** `false` keeps nothing in the tab; `stop()` then returns no `bytes`/`url`. |
 | `webChunkInterval` | 1 s  | **Web only.** `MediaRecorder` timeslice. Chrome's MP4 recorder ignores it (see below). |
+| `webDisplayAudio` | true   | **Web only.** `false` doesn't ask the browser to share tab/system audio (Chromium); audio attached with `attachWebAudio` still records under `system`/`both`. |
 
 Options marked as one platform only are ignored everywhere else.
 

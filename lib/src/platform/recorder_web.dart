@@ -132,6 +132,9 @@ class WebRecorder extends RecorderPlatform {
     page?.resume();
 
     // 1. Screen (+ optional tab/system audio).
+    final wantDisplayAudio = audio.includesSystem &&
+        _displayAudioSupported &&
+        options.webDisplayAudio;
     final web.MediaStream display;
     try {
       display = await _devices
@@ -142,8 +145,8 @@ class WebRecorder extends RecorderPlatform {
             },
             // Only Chromium can share audio. Asking elsewhere is pointless,
             // and some browsers reject the whole request.
-            'audio': audio.includesSystem && _displayAudioSupported,
-            if (audio.includesSystem && _displayAudioSupported)
+            'audio': wantDisplayAudio,
+            if (wantDisplayAudio)
               'systemAudio': 'include',
           }.jsify() as web.DisplayMediaStreamOptions)
           .toDart;

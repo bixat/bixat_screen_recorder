@@ -40,6 +40,7 @@ class RecordingOptions {
     this.onWebChunk,
     this.keepWebChunks = true,
     this.webChunkInterval = const Duration(seconds: 1),
+    this.webDisplayAudio = true,
   });
 
   /// Target frame rate. Desktop only emits frames when the screen changes.
@@ -103,6 +104,13 @@ class RecordingOptions {
   /// **Web only**: how often `MediaRecorder` emits a chunk (its timeslice).
   /// Browsers treat it as a minimum; chunks may come less often.
   final Duration webChunkInterval;
+
+  /// **Web only**: with [AudioSource.system] / [AudioSource.both], ask the
+  /// browser to share the tab/system audio too (Chromium only). Set `false`
+  /// to skip it, e.g. when you mix the page's sound yourself with
+  /// `attachWebAudio`, so voices aren't doubled. Attached page audio still
+  /// records under `system` / `both`.
+  final bool webDisplayAudio;
 
   Map<String, Object?> toMap() => {
         'fps': fps,

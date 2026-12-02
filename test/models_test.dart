@@ -30,6 +30,12 @@ void main() {
     expect(AudioSource.both.includesSystem, isTrue);
   });
 
+  test('webDisplayAudio defaults to true and keeps the given value', () {
+    expect(const RecordingOptions().webDisplayAudio, isTrue);
+    expect(const RecordingOptions(webDisplayAudio: false).webDisplayAudio,
+        isFalse);
+  });
+
   test('RecordingOptions.toMap sends the audio source by name', () {
     final map = const RecordingOptions(audio: AudioSource.both).toMap();
     expect(map['audio'], 'both');

@@ -1,3 +1,8 @@
+## Unreleased
+
+* Web: `RecordingOptions.webDisplayAudio` (default true). `false` skips the
+  browser's tab/system audio share while attached page audio still records.
+
 ## 0.2.0
 
 * Web: `RecordingOptions.onWebChunk` delivers the recording in pieces, in
