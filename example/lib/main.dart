@@ -32,6 +32,17 @@ class _RecorderPageState extends State<RecorderPage> {
   Set<AudioSource> _audioSources = const {AudioSource.none};
   AudioSource _audio = AudioSource.none;
 
+  /// Web: receive the recording in pieces (as an uploader would) instead of
+  /// keeping it in the tab.
+  bool _streamChunks = false;
+  int _chunkCount = 0;
+  int _chunkBytes = 0;
+
+  /// macOS: record only this app's windows and sound.
+  bool _onlyThisApp = false;
+  static bool get _isMacOS =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+
   bool _busy = false;
   bool _recording = false;
   Duration _elapsed = Duration.zero;
@@ -61,12 +72,23 @@ class _RecorderPageState extends State<RecorderPage> {
     setState(() {
       _busy = true;
       _error = null;
+      _chunkCount = 0;
+      _chunkBytes = 0;
     });
     try {
       await BixatScreenRecorder.start(RecordingOptions(
         fps: _fps,
         displayId: _displayId,
         audio: _audio,
+        onlyThisApp: _onlyThisApp,
+        // An uploader would send each piece to storage here.
+        onWebChunk: _streamChunks
+            ? (bytes) => setState(() {
+                  _chunkCount++;
+                  _chunkBytes += bytes.length;
+                })
+            : null,
+        keepWebChunks: !_streamChunks,
       ));
       final started = DateTime.now();
       _ticker = Timer.periodic(const Duration(milliseconds: 250), (_) {
@@ -88,7 +110,8 @@ class _RecorderPageState extends State<RecorderPage> {
       final video = await BixatScreenRecorder.stop();
       if (previous != null) await BixatScreenRecorder.disposeVideo(previous);
       setState(() => _last = video);
-      await _player.open(Media(video.url ?? video.path!), play: false);
+      final source = video.url ?? video.path;
+      if (source != null) await _player.open(Media(source), play: false);
     } on ScreenRecorderException catch (e) {
       setState(() => _error = '${e.code}: ${e.message}');
     } finally {
@@ -107,8 +130,7 @@ class _RecorderPageState extends State<RecorderPage> {
     super.dispose();
   }
 
-  String _fmt(Duration d) =>
-      '${d.inMinutes.toString().padLeft(2, '0')}:'
+  String _fmt(Duration d) => '${d.inMinutes.toString().padLeft(2, '0')}:'
       '${(d.inSeconds % 60).toString().padLeft(2, '0')}';
 
   @override
@@ -130,7 +152,8 @@ class _RecorderPageState extends State<RecorderPage> {
                 for (final d in _displays)
                   DropdownMenuItem(value: d.id, child: Text(d.title)),
               ],
-              onChanged: _recording ? null : (v) => setState(() => _displayId = v),
+              onChanged:
+                  _recording ? null : (v) => setState(() => _displayId = v),
             ),
           Row(
             children: [
@@ -162,6 +185,29 @@ class _RecorderPageState extends State<RecorderPage> {
                 ? null
                 : (v) => setState(() => _audio = v ?? AudioSource.none),
           ),
+          if (kIsWeb)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Stream chunks while recording'),
+              subtitle: Text(_streamChunks
+                  ? 'chunks: $_chunkCount · ${(_chunkBytes / 1024).round()} KB'
+                      '${BixatScreenRecorder.webMimeType != null && (_recording || _chunkCount > 0) ? ' · ${BixatScreenRecorder.webMimeType}' : ''}'
+                      ' (not kept in memory)'
+                  : 'off: the whole video is kept and returned at stop'),
+              value: _streamChunks,
+              onChanged:
+                  _recording ? null : (v) => setState(() => _streamChunks = v),
+            ),
+          if (_isMacOS)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Only this app'),
+              subtitle: const Text(
+                  "Record this app's windows and sound only; the rest is black"),
+              value: _onlyThisApp,
+              onChanged:
+                  _recording ? null : (v) => setState(() => _onlyThisApp = v),
+            ),
           if (TestTone.available)
             OutlinedButton.icon(
               onPressed: () async {
@@ -179,7 +225,8 @@ class _RecorderPageState extends State<RecorderPage> {
                 ? null
                 : (_recording ? _stop : _start),
             icon: Icon(_recording ? Icons.stop : Icons.fiber_manual_record),
-            label: Text(_recording ? 'Stop  ${_fmt(_elapsed)}' : 'Start recording'),
+            label: Text(
+                _recording ? 'Stop  ${_fmt(_elapsed)}' : 'Start recording'),
             style: FilledButton.styleFrom(
               backgroundColor: _recording ? Colors.red : null,
             ),
@@ -191,16 +238,17 @@ class _RecorderPageState extends State<RecorderPage> {
           if (last != null) ...[
             const SizedBox(height: 24),
             SelectableText(
-              '${last.path ?? last.url}\n'
+              '${last.path ?? last.url ?? 'streamed in $_chunkCount chunks (${(_chunkBytes / 1024).round()} KB), nothing kept'}\n'
               '${last.mimeType} · ${last.width}x${last.height} · '
               '${_fmt(last.duration)} · audio: ${last.hasAudio ? 'yes' : 'no'}'
               '${last.bytes != null ? ' · ${(last.bytes!.length / 1024).round()} KB' : ''}',
             ),
             const SizedBox(height: 12),
-            AspectRatio(
-              aspectRatio: (last.width ?? 16) / (last.height ?? 9),
-              child: Video(controller: _video),
-            ),
+            if (last.path != null || last.url != null)
+              AspectRatio(
+                aspectRatio: (last.width ?? 16) / (last.height ?? 9),
+                child: Video(controller: _video),
+              ),
           ],
         ],
       ),

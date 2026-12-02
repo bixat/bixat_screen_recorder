@@ -33,7 +33,6 @@
 		BFDDA6F02D2DDE29002BB8AD /* CoreFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BFEF10202D2B3768008341B1 /* CoreFoundation.framework */; };
 		BFDDA6F12D2DDE30002BB8AD /* ScreenCaptureKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BFEF0F2E2D2B3763008341B1 /* ScreenCaptureKit.framework */; };
 		BFDDA6F22D2DDE39002BB8AD /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BFEF10DD2D2B376C008341B1 /* AVFoundation.framework */; };
-		BFEF146E2D2B37B4008341B1 /* bixat_screen_recorder.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BFEF146D2D2B37B4008341B1 /* bixat_screen_recorder.framework */; };
 		D5BEB058E9A542700BFABEE2 /* Pods_RunnerTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8A8AB6F57861DFA72643AF06 /* Pods_RunnerTests.framework */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 /* End PBXBuildFile section */
@@ -829,11 +828,6 @@
 		BFEF11902D2B3771008341B1 /* libdes425.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libdes425.tbd; path = usr/lib/libdes425.tbd; sourceTree = SDKROOT; };
 		BFEF11912D2B3771008341B1 /* libswiftCoreGraphics.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libswiftCoreGraphics.tbd; path = usr/lib/swift/libswiftCoreGraphics.tbd; sourceTree = SDKROOT; };
 		BFEF11922D2B3771008341B1 /* Collaboration.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Collaboration.framework; path = System/Library/Frameworks/Collaboration.framework; sourceTree = SDKROOT; };
-		BFEF146B2D2B3787008341B1 /* bixat_screen_recorder.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = bixat_screen_recorder.framework; sourceTree = BUILT_PRODUCTS_DIR; };
-		BFEF146D2D2B37B4008341B1 /* bixat_screen_recorder.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = bixat_screen_recorder.framework; sourceTree = BUILT_PRODUCTS_DIR; };
-		BFEF146F2D2B37D2008341B1 /* libbixat_screen_recorder.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; name = libbixat_screen_recorder.a; path = ../../rust/target/release/libbixat_screen_recorder.a; sourceTree = "<group>"; };
-		BFEF14702D2B37D2008341B1 /* libbixat_screen_recorder.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = libbixat_screen_recorder.dylib; path = ../../rust/target/release/libbixat_screen_recorder.dylib; sourceTree = "<group>"; };
-		BFEF14712D2B37D2008341B1 /* libbixat_screen_recorder.d */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.dtrace; name = libbixat_screen_recorder.d; path = ../../rust/target/release/libbixat_screen_recorder.d; sourceTree = "<group>"; };
 		F2D59C4E9A00DC53AD4B4871 /* Pods-Runner.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.debug.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"; sourceTree = "<group>"; };
 		FF191BABE89B0BF6A8987B74 /* Pods_Runner.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Runner.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = FlutterGeneratedPluginSwiftPackage; path = ephemeral/Packages/FlutterGeneratedPluginSwiftPackage; sourceTree = "<group>"; };
@@ -860,7 +854,6 @@
 				BFDDA6F02D2DDE29002BB8AD /* CoreFoundation.framework in Frameworks */,
 				BFDDA6EE2D2DDE1D002BB8AD /* CoreMedia.framework in Frameworks */,
 				BFDDA6EF2D2DDE1D002BB8AD /* CoreMediaIO.framework in Frameworks */,
-				BFEF146E2D2B37B4008341B1 /* bixat_screen_recorder.framework in Frameworks */,
 				6C47DA924104FC3B76C1457B /* Pods_Runner.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -962,11 +955,6 @@
 		D73912EC22F37F3D000D13A0 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
-				BFEF146F2D2B37D2008341B1 /* libbixat_screen_recorder.a */,
-				BFEF14712D2B37D2008341B1 /* libbixat_screen_recorder.d */,
-				BFEF14702D2B37D2008341B1 /* libbixat_screen_recorder.dylib */,
-				BFEF146D2D2B37B4008341B1 /* bixat_screen_recorder.framework */,
-				BFEF146B2D2B3787008341B1 /* bixat_screen_recorder.framework */,
 				BFEF11062D2B376D008341B1 /* ~libswiftPencilKit.tbd */,
 				BFEF11022D2B376D008341B1 /* Accelerate.framework */,
 				BFEF0F682D2B3764008341B1 /* Accessibility.framework */,
