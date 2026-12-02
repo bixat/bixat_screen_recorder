@@ -1,0 +1,30 @@
+# .pubignore replaces .gitignore for `pub publish`, so repeat those rules.
+*.class
+*.log
+*.pyc
+*.swp
+*.iml
+.DS_Store
+.idea/
+.vscode/
+.build/
+.swiftpm/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+/pubspec.lock
+build/
+**/doc/api/
+
+# Not shipped in this release: the Windows/Linux Rust backend.
+/rust/
+/cargokit/
+/linux/
+/windows/
+/flutter_rust_bridge.yaml
+
+# Development only.
+/.github/
+/tool/
+/test_driver/
+/test/

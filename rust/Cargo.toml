@@ -7,8 +7,16 @@ edition = "2021"
 crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
-flutter_rust_bridge = "=2.7.0"
+flutter_rust_bridge = "=2.12.0"
+anyhow = "1"
+
+# Screen capture + encoding only exist on desktop. Android, iOS and web use
+# native platform APIs instead (see android/, ios/ and lib/src/web/).
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 scap = "0.0.8"
+openh264 = "0.9"
+mp4 = "0.14"
+bytes = "1"
 
 [build-dependencies]
 cc = "1.0"
