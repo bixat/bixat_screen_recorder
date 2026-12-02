@@ -1,44 +1,19 @@
-#
-# To learn more about a Podspec see http://guides.cocoapods.org/syntax/podspec.html.
-# Run `pod lib lint bixat_screen_recorder.podspec` to validate before publishing.
-#
 Pod::Spec.new do |s|
   s.name             = 'bixat_screen_recorder'
-  s.version          = '0.0.1'
-  s.summary          = 'A new Flutter FFI plugin project.'
+  s.version          = '0.1.0'
+  s.summary          = 'Cross-platform screen recording for Flutter.'
   s.description      = <<-DESC
-A new Flutter FFI plugin project.
+macOS screen recording with ScreenCaptureKit + AVAssetWriter (hardware H.264 + AAC),
+including system audio (macOS 13+) and microphone.
                        DESC
-  s.homepage         = 'http://example.com'
+  s.homepage         = 'https://github.com/bixat/bixat_screen_recorder'
   s.license          = { :file => '../LICENSE' }
-  s.author           = { 'Your Company' => 'email@example.com' }
-
-  # This will ensure the source files in Classes/ are included in the native
-  # builds of apps using this FFI plugin. Podspec does not support relative
-  # paths, so Classes contains a forwarder C file that relatively imports
-  # `../src/*` so that the C sources can be shared among all target platforms.
+  s.author           = { 'Bixat' => 'dev@bixat.dev' }
   s.source           = { :path => '.' }
-  s.source_files     = 'Classes/**/*'
+  s.source_files     = 'bixat_screen_recorder/Sources/bixat_screen_recorder/**/*.swift'
   s.dependency 'FlutterMacOS'
-
-  s.platform = :osx, '10.11'
+  s.platform         = :osx, '12.3'
+  s.frameworks       = 'ScreenCaptureKit', 'AVFoundation', 'CoreMedia'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
-  s.swift_version = '5.0'
-
-  s.script_phase = {
-    :name => 'Build Rust library',
-    # First argument is relative path to the `rust` folder, second is name of rust library
-    :script => 'sh "$PODS_TARGET_SRCROOT/../cargokit/build_pod.sh" ../rust bixat_screen_recorder',
-    :execution_position => :before_compile,
-    :input_files => ['${BUILT_PRODUCTS_DIR}/cargokit_phony'],
-    # Let XCode know that the static library referenced in -force_load below is
-    # created by this build step.
-    :output_files => ["${BUILT_PRODUCTS_DIR}/libbixat_screen_recorder.a"],
-  }
-  s.pod_target_xcconfig = {
-    'DEFINES_MODULE' => 'YES',
-    # Flutter.framework does not contain a i386 slice.
-    'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386',
-    'OTHER_LDFLAGS' => '-force_load ${BUILT_PRODUCTS_DIR}/libbixat_screen_recorder.a -framework SystemConfiguration -framework CoreMedia -framework AVFoundation -framework ScreenCaptureKit',
-  }
+  s.swift_version    = '5.0'
 end
