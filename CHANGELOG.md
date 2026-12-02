@@ -1,3 +1,20 @@
+## 0.2.0
+
+* Web: `RecordingOptions.onWebChunk` delivers the recording in pieces, in
+  order, while it records (e.g. to upload as you go). `keepWebChunks: false`
+  keeps nothing in the tab; `webChunkInterval` sets the `MediaRecorder`
+  timeslice; `BixatScreenRecorder.webMimeType` gives the format before the
+  first chunk. `stop()` returns after the last chunk was delivered.
+* macOS: `RecordingOptions.onlyThisApp` records only this app's windows and
+  audio (including audio played through voice-processing I/O).
+* macOS and iOS: crash-safe recording. A fragmented QuickTime movie is
+  written while recording (playable up to the last 10 s fragment if the app
+  dies) and converted to a regular MP4 with fast start by `stop()`.
+* macOS: clearer errors (underlying AVFoundation codes; locked screen or
+  missing permission instead of "Display not found").
+* Example: "Stream chunks" toggle (web) and "Only this app" toggle (macOS);
+  removed a stale framework link that kept the macOS example from launching.
+
 ## 0.1.0
 
 * Web: `attachWebAudio` / `attachWebPageMedia` record the page's own audio

@@ -57,6 +57,62 @@ closed the system picker), or `failed`.
 | `audio`         | `none`  | `none` / `microphone` / `system` / `both`. See [Audio](#audio). |
 | `displayId`     | main    | Desktop only. Use `BixatScreenRecorder.getDisplays()`. |
 | `outputPath`    | temp    | Not used on web. |
+| `onlyThisApp`   | false   | **macOS only.** Record only this app's windows and sound. See [Recording only your app (macOS)](#recording-only-your-app-macos). |
+| `onWebChunk`    | null    | **Web only.** Receives the recording in pieces while it records. See [Streaming the recording (web)](#streaming-the-recording-web). |
+| `keepWebChunks` | true    | **Web only.** `false` keeps nothing in the tab; `stop()` then returns no `bytes`/`url`. |
+| `webChunkInterval` | 1 s  | **Web only.** `MediaRecorder` timeslice. Chrome's MP4 recorder ignores it (see below). |
+
+Options marked as one platform only are ignored everywhere else.
+
+### Streaming the recording (web)
+For long recordings, or to upload while recording (for example S3 multipart
+to Cloudflare R2), take the video in pieces instead of one blob at the end:
+
+```dart
+await BixatScreenRecorder.start(RecordingOptions(
+  audio: AudioSource.both,
+  keepWebChunks: false,              // nothing kept in the tab
+  onWebChunk: (bytes) => uploader.add(bytes),
+));
+// Known right after start(), before the first chunk:
+final ext = BixatScreenRecorder.webMimeType == 'video/webm' ? 'webm' : 'mp4';
+// ...
+final video = await BixatScreenRecorder.stop(); // the last chunk has been delivered
+await uploader.complete();
+```
+
+* Chunks arrive **in order**. Joining them all gives the complete, playable
+  file; the first chunk holds the file header.
+* `stop()` completes only after the **last** chunk went through `onWebChunk`.
+* Errors thrown by `onWebChunk` go to the zone's error handler; the
+  recording continues and later chunks still arrive.
+* Chunk sizes vary and are often under 5 MiB, the S3 minimum for multipart
+  parts other than the last. Buffer them into parts yourself.
+* **Chrome's MP4 recorder ignores the timeslice:** it delivers a chunk about
+  every **5 s**, plus the rest at `stop()`. Measured on Chrome 158: chunks at
+  5.1 s (only the 753-byte header), 10.2 s and 12.0 s for a 12 s recording
+  with a 1 s interval. WebM (Firefox) follows the interval.
+* With `keepWebChunks: false`, memory stays flat: nothing is held after
+  `onWebChunk` returns.
+
+### Recording only your app (macOS)
+`onlyThisApp: true` records only your app's windows and your app's sound:
+
+* Other apps' windows don't appear, even when they cover yours; the rest
+  of the display is black. Notifications and the menu bar are left out.
+* If your app has no window on `displayId`, the display holding its
+  largest window is recorded instead.
+* With `system`/`both`, "system" means **your app's audio output only**.
+  Other apps' sounds aren't recorded.
+* **Call audio played through voice-processing I/O** (the
+  `VoiceProcessingIO` audio unit that WebRTC and Agora use for echo
+  cancellation) **is captured.** Tested by playing a tone through
+  `VoiceProcessingIO` with the mic open and echo cancellation on: the tone
+  is in the file and another app's sound isn't. This was tested with the
+  audio unit directly, not with the WebRTC or Agora SDKs themselves. Check
+  your own call setup once.
+* If the window was only just shown, `start()` retries for about a second
+  until macOS lists it as shareable.
 
 ## Platform setup
 
@@ -116,6 +172,16 @@ user's click. `stop()` returns `video.url` (a `blob:` URL) and `video.bytes`. Ca
   the moment you call `stop()`, so the duration is correct.
 * If a display is disconnected mid-recording, capture stops but `stop()`
   still returns a playable file with what was captured.
+* **Crash safety:** while recording, `outputPath` holds a fragmented
+  QuickTime movie (a fragment every 10 s). If the app crashes or is killed,
+  the file still plays up to the last fragment (at most 10 s lost). It
+  contains separate mic and system audio tracks if both were recorded.
+  `stop()` converts it in place into a regular MP4 with the index at the
+  front. This is a fast copy without re-encoding, but it reads and writes
+  the whole file once, so `stop()` on a long recording takes a few seconds
+  and briefly needs twice the disk space.
+* The recording can't be started while the screen is locked or asleep:
+  macOS then lists no displays.
 
 **Windows / Linux (Rust)**
 * **No audio yet.** Video only.
@@ -152,6 +218,8 @@ user's click. `stop()` returns `video.url` (a `blob:` URL) and `video.bytes`. Ca
 * The video keeps the device orientation of the first frame. Rotating
   mid-recording letterboxes the video.
 * Not available in the iOS Simulator for some Xcode versions.
+* Crash safety works as on macOS: a fragmented QuickTime movie while
+  recording, converted to MP4 by `stop()`.
 
 **Web**
 * Mobile browsers don't support `getDisplayMedia`.
@@ -163,6 +231,9 @@ user's click. `stop()` returns `video.url` (a `blob:` URL) and `video.bytes`. Ca
   On Safari the user picks a window or screen; there are no tabs.
 * The user chooses what to share (tab, window or screen) and the
   resolution, so `displayId`, `maxResolution` and `outputPath` are ignored.
+* Without `onWebChunk`/`keepWebChunks: false`, the whole recording stays in
+  the tab's memory until `stop()` (about 1.3 GB for 2 hours). Use
+  [streaming](#streaming-the-recording-web) for long recordings.
 
 ### Audio
 `start()` throws `unsupported` if you ask for a source the platform can't
@@ -230,8 +301,8 @@ flutter_rust_bridge_codegen generate
 
 # Dart unit tests
 flutter test
-# Browser test: records page audio in Chrome (auto-accepts the screen picker)
-CHROME_EXECUTABLE=$PWD/tool/chrome_for_tests.sh flutter test --platform chrome test/web_page_audio_test.dart
+# Browser tests: page audio and chunk streaming in Chrome (auto-accepts the screen picker)
+CHROME_EXECUTABLE=$PWD/tool/chrome_for_tests.sh flutter test --platform chrome test/web_page_audio_test.dart test/web_chunks_test.dart
 
 # Rust (Windows/Linux backend) unit tests: synthetic frames -> MP4
 cd rust && cargo test --release

@@ -1,6 +1,6 @@
 name: bixat_screen_recorder
 description: "Cross-platform screen recording for Flutter: macOS, Windows, Linux (Rust), Android, iOS and web. Outputs MP4."
-version: 0.1.0
+version: 0.2.0
 homepage:
 
 environment:
