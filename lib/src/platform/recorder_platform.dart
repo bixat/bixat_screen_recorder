@@ -20,6 +20,10 @@ abstract class RecorderPlatform {
   bool attachAudio(Object source) => false;
   void detachAudio(Object source) {}
   int attachPageMedia() => 0;
+
+  /// Web only: MIME type of the current (or last) recording, set when
+  /// `start()` completes, before the first chunk.
+  String? get webMimeType => null;
   Future<void> start(RecordingOptions options);
   Future<RecordedVideo> stop();
   Future<void> disposeVideo(RecordedVideo video) async {}

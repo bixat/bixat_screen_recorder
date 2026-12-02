@@ -27,9 +27,9 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
-      # Real browser: records this page's audio and checks the tones in the file.
-      - name: Web page-audio test (Chrome)
-        run: CHROME_EXECUTABLE="$PWD/tool/chrome_for_tests.sh" flutter test --platform chrome test/web_page_audio_test.dart
+      # Real browser: page audio (tones in the file) and chunk streaming.
+      - name: Web tests (Chrome)
+        run: CHROME_EXECUTABLE="$PWD/tool/chrome_for_tests.sh" flutter test --platform chrome test/web_page_audio_test.dart test/web_chunks_test.dart
       - run: flutter analyze
         working-directory: example
 

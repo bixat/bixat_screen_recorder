@@ -27,6 +27,13 @@ class BixatScreenRecorder {
   /// Whether a recording started by this API is running.
   static bool get isRecording => _recording;
 
+  /// **Web only** (null elsewhere): the MIME type of the current or last
+  /// recording without codec parameters, e.g. `video/mp4` or `video/webm`.
+  /// Set as soon as [start] completes, before the first
+  /// [RecordingOptions.onWebChunk] call, so you can name an upload `.mp4`
+  /// or `.webm` up front.
+  static String? get webMimeType => _platform.webMimeType;
+
   static Future<bool> isSupported() => _platform.isSupported();
 
   static Future<bool> hasPermission() => _platform.hasPermission();

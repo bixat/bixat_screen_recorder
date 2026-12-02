@@ -36,6 +36,10 @@ class RecordingOptions {
     this.audio = AudioSource.none,
     this.displayId,
     this.outputPath,
+    this.onlyThisApp = false,
+    this.onWebChunk,
+    this.keepWebChunks = true,
+    this.webChunkInterval = const Duration(seconds: 1),
   });
 
   /// Target frame rate. Desktop only emits frames when the screen changes.
@@ -65,6 +69,41 @@ class RecordingOptions {
   /// Ignored on web.
   final String? outputPath;
 
+  /// **macOS only** (ignored elsewhere): record only this app's windows and
+  /// this app's sound, instead of the whole display and all system audio.
+  /// Other apps' windows, notifications and sounds stay out of the video; the
+  /// rest of the screen is black.
+  ///
+  /// * If the app has no window on [displayId], the display holding its
+  ///   largest window is recorded instead.
+  /// * With [AudioSource.system] / [AudioSource.both], "system" means this
+  ///   app's audio output only. See the README for audio played through
+  ///   voice-processing I/O (WebRTC/Agora calls).
+  final bool onlyThisApp;
+
+  /// **Web only** (ignored elsewhere): receives the recording in pieces
+  /// while it records, e.g. to upload it as it goes.
+  ///
+  /// Called once per `MediaRecorder` chunk, in order, with that chunk's
+  /// bytes. Concatenating every chunk gives a playable file of type
+  /// [BixatScreenRecorder.webMimeType] (MP4 or WebM, depending on the
+  /// browser). [BixatScreenRecorder.stop] completes only after the last
+  /// chunk has been passed here. Errors thrown by the callback are reported
+  /// to the zone and don't stop the recording.
+  final void Function(Uint8List bytes)? onWebChunk;
+
+  /// **Web only**: keep the chunks so [BixatScreenRecorder.stop] returns the
+  /// whole video in [RecordedVideo.bytes] and [RecordedVideo.url].
+  ///
+  /// Set to false together with [onWebChunk] for long recordings: nothing is
+  /// kept in the tab, so memory stays flat, and the returned [RecordedVideo]
+  /// has no `bytes`/`url` (only `mimeType`, `duration`, size and `hasAudio`).
+  final bool keepWebChunks;
+
+  /// **Web only**: how often `MediaRecorder` emits a chunk (its timeslice).
+  /// Browsers treat it as a minimum; chunks may come less often.
+  final Duration webChunkInterval;
+
   Map<String, Object?> toMap() => {
         'fps': fps,
         'maxResolution': maxResolution,
@@ -73,6 +112,7 @@ class RecordingOptions {
         'displayId': displayId,
         'audio': audio.name,
         'outputPath': outputPath,
+        'onlyThisApp': onlyThisApp,
       };
 }
 
@@ -93,10 +133,12 @@ class RecordedVideo {
   final String? path;
 
   /// Web only: a `blob:` URL you can play or download. Revoke it with
-  /// [BixatScreenRecorder.disposeVideo] when you are done.
+  /// [BixatScreenRecorder.disposeVideo] when you are done. `null` when
+  /// [RecordingOptions.keepWebChunks] is false.
   final String? url;
 
-  /// Web only: the encoded video bytes.
+  /// Web only: the encoded video bytes. `null` when
+  /// [RecordingOptions.keepWebChunks] is false.
   final Uint8List? bytes;
 
   /// `video/mp4` everywhere except browsers that can only record WebM.

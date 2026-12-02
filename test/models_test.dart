@@ -4,11 +4,20 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  final calls = <MethodCall>[];
   // On a macOS host the recorder talks to the native plugin over this
   // channel; pretend the platform supports no audio.
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
       .setMockMethodCallHandler(const MethodChannel('bixat_screen_recorder'),
-          (call) async => call.method == 'supportedAudioSources' ? ['none'] : null);
+          (call) async {
+    calls.add(call);
+    return switch (call.method) {
+      'supportedAudioSources' => ['none'],
+      'start' => null,
+      'stop' => {'path': '/tmp/x.mp4', 'durationMs': 1000, 'hasAudio': false},
+      _ => null,
+    };
+  });
 
   test('AudioSource helpers', () {
     expect(AudioSource.none.includesMicrophone, isFalse);
@@ -35,5 +44,43 @@ void main() {
           .having((e) => e.code, 'code', 'unsupported')),
     );
     expect(BixatScreenRecorder.isRecording, isFalse);
+  });
+
+  test('new options default to today\'s behaviour', () {
+    const o = RecordingOptions();
+    expect(o.onlyThisApp, isFalse);
+    expect(o.onWebChunk, isNull);
+    expect(o.keepWebChunks, isTrue);
+    expect(o.webChunkInterval, const Duration(seconds: 1));
+  });
+
+  test('toMap sends onlyThisApp but no web-only options', () {
+    final map = RecordingOptions(
+      onlyThisApp: true,
+      onWebChunk: (_) {},
+      keepWebChunks: false,
+      webChunkInterval: const Duration(milliseconds: 250),
+    ).toMap();
+    expect(map['onlyThisApp'], isTrue);
+    expect(map.keys.where((k) => k.toLowerCase().contains('web')), isEmpty);
+    expect(map.values.whereType<Function>(), isEmpty,
+        reason: 'callbacks must not go over the method channel');
+    expect(const RecordingOptions().toMap()['onlyThisApp'], isFalse);
+  });
+
+  test('native platforms ignore the web options', () async {
+    final chunks = <Uint8List>[];
+    calls.clear();
+    await BixatScreenRecorder.start(RecordingOptions(
+      onWebChunk: chunks.add,
+      keepWebChunks: false,
+      webChunkInterval: const Duration(milliseconds: 100),
+    ));
+    final video = await BixatScreenRecorder.stop();
+    expect(chunks, isEmpty);
+    expect(video.path, '/tmp/x.mp4');
+    expect(BixatScreenRecorder.webMimeType, isNull);
+    final start = calls.firstWhere((c) => c.method == 'start');
+    expect((start.arguments as Map)['onlyThisApp'], isFalse);
   });
 }

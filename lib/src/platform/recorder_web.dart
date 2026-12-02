@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
+import 'dart:typed_data';
 
 import 'package:web/web.dart' as web;
 
 import '../models.dart';
+import 'chunk_queue.dart';
 import 'recorder_platform.dart';
 import 'web_page_audio.dart';
 
@@ -23,9 +25,15 @@ class WebRecorder extends RecorderPlatform {
   web.MediaStream? _recorded;
   web.MediaRecorder? _recorder;
   final List<web.Blob> _chunks = [];
+  bool _keepChunks = true;
+  ChunkQueue? _queue;
   Completer<void>? _stopped;
   DateTime? _startedAt;
   String _mimeType = 'video/webm';
+  String? _publicMime;
+
+  @override
+  String? get webMimeType => _publicMime;
 
   static const _candidates = [
     'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
@@ -198,9 +206,21 @@ class WebRecorder extends RecorderPlatform {
     if (_mimeType.isEmpty) _mimeType = recorder.mimeType;
     _chunks.clear();
     _stopped = Completer<void>();
+    _publicMime = _mimeType.split(';').first;
+    _keepChunks = options.keepWebChunks;
+    final onChunk = options.onWebChunk;
+    final queue = onChunk == null ? null : ChunkQueue(onChunk);
+    _queue = queue;
 
     recorder.ondataavailable = ((web.BlobEvent e) {
-      if (e.data.size > 0) _chunks.add(e.data);
+      final data = e.data;
+      if (data.size == 0) return;
+      if (_keepChunks) _chunks.add(data);
+      // Starts reading now; the queue hands chunks over in order.
+      queue?.add(data
+          .arrayBuffer()
+          .toDart
+          .then((b) => Uint8List.view(b.toDart)));
     }).toJS;
     recorder.onstop = ((web.Event _) {
       if (!(_stopped?.isCompleted ?? true)) _stopped!.complete();
@@ -221,7 +241,8 @@ class WebRecorder extends RecorderPlatform {
     _recorded = recorded;
     _recorder = recorder;
     _startedAt = DateTime.now();
-    recorder.start(1000); // emit a chunk every second
+    recorder.start(
+        options.webChunkInterval.inMilliseconds.clamp(1, 1 << 31)); // timeslice
   }
 
   @override
@@ -232,7 +253,10 @@ class WebRecorder extends RecorderPlatform {
       throw ScreenRecorderException('not_recording', 'No recording in progress');
     }
     if (recorder.state != 'inactive') recorder.stop();
+    // The last `dataavailable` fires before `stop`, so by now every chunk
+    // is queued; wait until the callback has seen all of them.
     await _stopped!.future;
+    await _queue?.drain();
 
     final settings = recorded.getVideoTracks().toDart.firstOrNull?.getSettings();
     final hasAudio = recorded.getAudioTracks().length > 0;
@@ -247,9 +271,14 @@ class WebRecorder extends RecorderPlatform {
 
     final duration = DateTime.now().difference(_startedAt!);
     final mime = _mimeType.split(';').first;
-    final blob = web.Blob(_chunks.toJS, web.BlobPropertyBag(type: mime));
-    final buffer = await blob.arrayBuffer().toDart;
+    web.Blob? blob;
+    Uint8List? bytes;
+    if (_keepChunks) {
+      blob = web.Blob(_chunks.toJS, web.BlobPropertyBag(type: mime));
+      bytes = (await blob.arrayBuffer().toDart).toDart.asUint8List();
+    }
 
+    _queue = null;
     _recorder = null;
     _recorded = null;
     _display = null;
@@ -258,8 +287,8 @@ class WebRecorder extends RecorderPlatform {
     _chunks.clear();
 
     return RecordedVideo(
-      url: web.URL.createObjectURL(blob),
-      bytes: buffer.toDart.asUint8List(),
+      url: blob == null ? null : web.URL.createObjectURL(blob),
+      bytes: bytes,
       mimeType: mime,
       duration: duration,
       width: settings?.width,
