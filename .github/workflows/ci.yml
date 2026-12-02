@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: "3.47.9"
+
+jobs:
+  dart:
+    name: Analyze + Dart tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      # Real browser: page audio (tones in the file) and chunk streaming.
+      - name: Web tests (Chrome)
+        run: CHROME_EXECUTABLE="$PWD/tool/chrome_for_tests.sh" flutter test --platform chrome test/web_page_audio_test.dart test/web_chunks_test.dart
+      - run: flutter analyze
+        working-directory: example
+
+  rust:
+    name: Rust tests (${{ matrix.os }}, experimental)
+    runs-on: ${{ matrix.os }}
+    # The Windows/Linux backend isn't released yet; don't fail CI on it.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Linux deps (PipeWire for scap)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libdbus-1-dev libclang-dev clang pkg-config
+      # Encodes synthetic frames to MP4 and reads it back. The live screen
+      # capture test is #[ignore]d (CI runners have no screen to share).
+      - run: cargo test --release
+        working-directory: rust
+
+  build:
+    name: Build example (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    # Windows/Linux aren't in this release (the plugin reports unsupported).
+    continue-on-error: ${{ matrix.target == 'linux' || matrix.target == 'windows' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux, os: ubuntu-latest, cmd: "flutter build linux --debug" }
+          - { target: windows, os: windows-latest, cmd: "flutter build windows --debug" }
+          - { target: macos, os: macos-latest, cmd: "flutter build macos --debug" }
+          - { target: ios, os: macos-latest, cmd: "flutter build ios --debug --no-codesign" }
+          - { target: android, os: ubuntu-latest, cmd: "flutter build apk --debug" }
+          - { target: web, os: ubuntu-latest, cmd: "flutter build web" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      # Cargokit builds the Rust crate for Windows/Linux during the Flutter build.
+      - if: matrix.target == 'linux' || matrix.target == 'windows'
+        uses: dtolnay/rust-toolchain@stable
+      - if: matrix.target == 'linux'
+        name: Linux deps (Flutter desktop, PipeWire, libmpv for media_kit)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgtk-3-dev cmake clang pkg-config \
+            libpipewire-0.3-dev libdbus-1-dev libclang-dev libmpv-dev
+      - if: matrix.target == 'android'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: ${{ matrix.cmd }}
+        working-directory: example
