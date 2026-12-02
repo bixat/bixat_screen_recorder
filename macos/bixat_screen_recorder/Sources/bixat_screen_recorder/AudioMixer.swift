@@ -2,9 +2,52 @@ import AVFoundation
 import Foundation
 
 // Kept identical to the copy in ios/…/BixatScreenRecorderPlugin.swift.
-/// Rewrites an MP4 so that all its audio tracks become one mixed AAC track.
-/// Video is copied without re-encoding.
+/// Finishing steps for a recording: MP4 conversion and audio mixing.
+/// `mixAudioTracks` rewrites a movie so that all its audio tracks become one
+/// mixed AAC track; video is copied without re-encoding.
 enum AudioMixer {
+    /// Turns the fragmented QuickTime recording at [url] into a regular MP4
+    /// in place: a passthrough copy (no re-encode) with the index up front,
+    /// or, with [mixAudio], the audio-mixing rewrite. On failure [url] still
+    /// holds the original recording, which plays everywhere AVFoundation does.
+    static func finalizeRecording(
+        at url: URL, mixAudio: Bool, completion: @escaping (Error?) -> Void
+    ) {
+        let fm = FileManager.default
+        // Same folder, so the final swap is a rename on one volume.
+        let tmp = url.deletingLastPathComponent().appendingPathComponent(
+            ".bixat_final_\(UUID().uuidString).mp4")
+        let done: (Error?) -> Void = { error in
+            if let error = error {
+                try? fm.removeItem(at: tmp)
+                return completion(error)
+            }
+            do {
+                _ = try fm.replaceItemAt(url, withItemAt: tmp)
+                completion(nil)
+            } catch {
+                try? fm.removeItem(at: tmp)
+                completion(error)
+            }
+        }
+        if mixAudio { return mixAudioTracks(from: url, to: tmp, completion: done) }
+        guard let export = AVAssetExportSession(
+            asset: AVURLAsset(url: url), presetName: AVAssetExportPresetPassthrough)
+        else {
+            return done(NSError(
+                domain: "bixat_screen_recorder", code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Cannot create export session"]))
+        }
+        export.outputURL = tmp
+        export.outputFileType = .mp4
+        export.shouldOptimizeForNetworkUse = true
+        export.exportAsynchronously {
+            done(export.status == .completed ? nil : export.error ?? NSError(
+                domain: "bixat_screen_recorder", code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "Export \(export.status.rawValue)"]))
+        }
+    }
+
     static func mixAudioTracks(
         from src: URL, to dst: URL, completion: @escaping (Error?) -> Void
     ) {
@@ -25,6 +68,7 @@ enum AudioMixer {
             try? FileManager.default.removeItem(at: dst)
             reader = try AVAssetReader(asset: asset)
             writer = try AVAssetWriter(outputURL: dst, fileType: .mp4)
+            writer.shouldOptimizeForNetworkUse = true
         } catch {
             return completion(error)
         }

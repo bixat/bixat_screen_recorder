@@ -15,6 +15,8 @@ struct MacRecordingOptions {
     var outputPath: String?
     var microphone = false
     var systemAudio = false
+    /// Only this process's windows and audio.
+    var onlyThisApp = false
 
     /// Mic and system audio arrive as separate streams and get mixed after recording.
     var needsMix: Bool { microphone && systemAudio }
@@ -31,6 +33,7 @@ struct MacRecordingOptions {
         let audio = args["audio"] as? String ?? "none"
         microphone = audio == "microphone" || audio == "both"
         systemAudio = audio == "system" || audio == "both"
+        onlyThisApp = args["onlyThisApp"] as? Bool ?? false
     }
 }
 
@@ -41,6 +44,19 @@ struct RecorderError: Error {
     static func failed(_ message: String) -> RecorderError {
         RecorderError(code: "failed", message: message)
     }
+
+    /// AVFoundation errors often say only "The operation could not be
+    /// completed"; the useful part is in the underlying error.
+    static func describe(_ error: Error?) -> String {
+        guard let e = error as NSError? else { return "unknown error" }
+        var parts = ["\(e.localizedDescription) (\(e.domain) \(e.code))"]
+        var u = e.userInfo[NSUnderlyingErrorKey] as? NSError
+        while let x = u {
+            parts.append("\(x.domain) \(x.code)")
+            u = x.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return parts.joined(separator: " ← ")
+    }
 }
 
 /// Records a display with ScreenCaptureKit into an MP4 (hardware H.264 + AAC)
@@ -49,6 +65,13 @@ struct RecorderError: Error {
 /// * Video + system audio: ScreenCaptureKit (system audio needs macOS 13).
 /// * Microphone: AVCaptureSession (works on every supported macOS).
 /// Both use the host clock for timestamps, so they line up in one file.
+///
+/// Crash safety: while recording, the output path holds a fragmented
+/// QuickTime movie (a fragment every 10 s), so if the app crashes or is
+/// killed the file still plays up to the last fragment. stop() turns it into
+/// a regular MP4 (passthrough copy, or the audio mix) in place. MP4
+/// fragments aren't used because AVAssetWriter fails intermittently
+/// (-16341) writing them with an audio track.
 final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
     AVCaptureAudioDataOutputSampleBufferDelegate
 {
@@ -78,6 +101,9 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
     private var sessionStarted = false
     private var firstTime = CMTime.invalid
     private var lastTime = CMTime.invalid
+    /// End (pts + duration) of the latest sample on any track.
+    private var lastSampleEnd = CMTime.invalid
+    private var frameDuration = CMTime(value: 1, timescale: 30)
     private var audioSamples = 0
     private var size = CGSize.zero
     private var url: URL?
@@ -179,23 +205,51 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
 
     // MARK: - Setup
 
-    private func begin(_ options: MacRecordingOptions, _ done: @escaping (RecorderError?) -> Void) {
+    private func begin(
+        _ options: MacRecordingOptions, attempt: Int = 0,
+        _ done: @escaping (RecorderError?) -> Void
+    ) {
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) {
             [weak self] content, error in
             guard let self = self else { return }
             guard let content = content else {
                 return done(.failed(error?.localizedDescription ?? "No shareable content"))
             }
+            // ScreenCaptureKit lists no displays while the screen is locked or
+            // asleep, and when Screen Recording permission is missing (a
+            // rebuilt, differently signed app binary can lose it).
+            guard !content.displays.isEmpty else {
+                return done(.failed(
+                    "No displays available to record: the screen is locked or asleep, or "
+                        + "this app lacks Screen Recording permission (System Settings › "
+                        + "Privacy & Security › Screen Recording)."))
+            }
             let wanted = options.displayId ?? CGMainDisplayID()
-            guard let display = content.displays.first(where: { $0.displayID == wanted })
+            guard var display = content.displays.first(where: { $0.displayID == wanted })
                 ?? (options.displayId == nil ? content.displays.first : nil)
             else {
                 return done(.failed("Display \(wanted) not found"))
             }
 
+            var filter = SCContentFilter(display: display, excludingWindows: [])
+            if options.onlyThisApp {
+                switch Self.appFilter(content: content, preferred: display) {
+                case .failure(let e):
+                    // A window that was just shown can take a moment to be
+                    // listed as shareable.
+                    guard attempt < 4 else { return done(e) }
+                    return DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        self.begin(options, attempt: attempt + 1, done)
+                    }
+                case .success(let (f, d)):
+                    filter = f
+                    display = d
+                }
+            }
+
             DispatchQueue.main.async {
                 do {
-                    try self.configure(display: display, options: options)
+                    try self.configure(display: display, filter: filter, options: options)
                 } catch let e as RecorderError {
                     return done(e)
                 } catch {
@@ -215,7 +269,40 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
         }
     }
 
-    private func configure(display: SCDisplay, options: MacRecordingOptions) throws {
+    /// A filter with only this process's windows (and, on macOS 13+, only its
+    /// audio), on [preferred] if the app has a window there, else on the
+    /// display holding the app's largest window.
+    static func appFilter(content: SCShareableContent, preferred: SCDisplay)
+        -> Result<(SCContentFilter, SCDisplay), RecorderError>
+    {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        guard let app = content.applications.first(where: { $0.processID == pid }) else {
+            return .failure(.failed(
+                "This app has no window on screen to record (onlyThisApp)"))
+        }
+        let windows = content.windows.filter {
+            $0.owningApplication?.processID == pid && $0.isOnScreen
+                && $0.frame.width > 1 && $0.frame.height > 1
+        }
+        var display = preferred
+        if !windows.contains(where: { $0.frame.intersects(preferred.frame) }),
+            let main = windows.max(by: {
+                $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height
+            }),
+            let holder = content.displays.first(where: {
+                $0.frame.contains(CGPoint(x: main.frame.midX, y: main.frame.midY))
+            })
+        {
+            display = holder
+        }
+        let filter = SCContentFilter(
+            display: display, including: [app], exceptingWindows: [])
+        return .success((filter, display))
+    }
+
+    private func configure(
+        display: SCDisplay, filter: SCContentFilter, options: MacRecordingOptions
+    ) throws {
         var (w, h) = Self.pixelSize(of: display)
         if let max = options.maxResolution, max >= 16 {
             let short = min(w, h)
@@ -234,12 +321,13 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
         try? fm.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? fm.removeItem(at: url)
-        let writeURL = options.needsMix
-            ? fm.temporaryDirectory.appendingPathComponent("bixat_unmixed_\(UUID().uuidString).mp4")
-            : url
+        // Write to the output path itself, so a crash leaves the playable
+        // recording where the caller expects it. stop() converts it in place.
+        let writeURL = url
 
         // Writer + inputs (all inputs must exist before startWriting).
-        let writer = try AVAssetWriter(outputURL: writeURL, fileType: .mp4)
+        let writer = try AVAssetWriter(outputURL: writeURL, fileType: .mov)
+        writer.movieFragmentInterval = CMTime(seconds: 10, preferredTimescale: 600)
         let bitrate = options.bitrateKbps.map { $0 * 1000 }
             ?? min(max(w * h * options.fps / 10, 1_000_000), 40_000_000)
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -284,10 +372,12 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             config.capturesAudio = true
             config.sampleRate = 48_000
             config.channelCount = 2
+            // With onlyThisApp the filter limits audio to this app; this app's
+            // own sound must not be excluded then (or ever: it's what a host
+            // hears from the call).
+            config.excludesCurrentProcessAudio = false
         }
-        let stream = SCStream(
-            filter: SCContentFilter(display: display, excludingWindows: []),
-            configuration: config, delegate: self)
+        let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         if options.systemAudio, #available(macOS 13.0, *) {
             try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
@@ -321,6 +411,7 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             self.writeURL = writeURL
             self.needsMix = options.needsMix
             self.size = CGSize(width: w, height: h)
+            self.frameDuration = CMTime(value: 1, timescale: CMTimeScale(options.fps))
         }
         self.stream = stream
         self.micSession = session
@@ -372,6 +463,7 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
         }
         if input.isReadyForMoreMediaData, input.append(sample) {
             lastTime = pts
+            noteEnd(CMTimeAdd(pts, frameDuration))
         }
     }
 
@@ -380,7 +472,16 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             input.isReadyForMoreMediaData,
             CMSampleBufferGetPresentationTimeStamp(sample) >= firstTime
         else { return }
-        if input.append(sample) { audioSamples += 1 }
+        if input.append(sample) {
+            audioSamples += 1
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            let d = CMSampleBufferGetDuration(sample)
+            noteEnd(d.isNumeric ? CMTimeAdd(pts, d) : pts)
+        }
+    }
+
+    private func noteEnd(_ t: CMTime) {
+        if !lastSampleEnd.isValid || t > lastSampleEnd { lastSampleEnd = t }
     }
 
     // MARK: - Finish (`queue`)
@@ -393,6 +494,7 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
         sessionStarted = false
         firstTime = .invalid
         lastTime = .invalid
+        lastSampleEnd = .invalid
         audioSamples = 0
         size = .zero
         url = nil
@@ -408,15 +510,17 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             return respond(.failure(.failed("No frames were captured")))
         }
         guard writer.status == .writing else {
-            let message = writer.error?.localizedDescription ?? "Writer failed"
+            let message = "Writer failed: " + RecorderError.describe(writer.error)
             reset()
             try? FileManager.default.removeItem(at: writeURL)
             return respond(.failure(.failed(message)))
         }
 
         // Frames only arrive when the screen changes, so end the file at the
-        // moment stop() was called; the last frame is held until then.
-        let endTime = CMTimeMaximum(end, lastTime)
+        // moment stop() was called; the last frame is held until then. Never
+        // end before a sample already written finishes: the fragmented
+        // writer fails to finalize (-16341) if the session cuts one short.
+        let endTime = lastSampleEnd.isValid ? CMTimeMaximum(end, lastSampleEnd) : end
         videoInput?.markAsFinished()
         systemInput?.markAsFinished()
         micInput?.markAsFinished()
@@ -436,16 +540,16 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             guard writer.status == .completed else {
                 try? FileManager.default.removeItem(at: writeURL)
                 return respond(.failure(.failed(
-                    writer.error?.localizedDescription ?? "Failed to finalize video")))
+                    "Failed to finalize video: " + RecorderError.describe(writer.error))))
             }
-            guard needsMix else { return respond(.success(info)) }
-            AudioMixer.mixAudioTracks(from: writeURL, to: url) { error in
-                try? FileManager.default.removeItem(at: writeURL)
+            AudioMixer.finalizeRecording(at: writeURL, mixAudio: needsMix) { error in
                 if let error = error {
-                    respond(.failure(.failed("Audio mix failed: \(error.localizedDescription)")))
-                } else {
-                    respond(.success(info))
+                    // The fragmented QuickTime recording is still at `url` and
+                    // plays; better to hand it over than to lose it.
+                    NSLog("bixat_screen_recorder: MP4 conversion failed, keeping the "
+                        + "QuickTime recording: \(RecorderError.describe(error))")
                 }
+                respond(.success(info))
             }
         }
     }
