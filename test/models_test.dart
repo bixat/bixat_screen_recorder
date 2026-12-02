@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:bixat_screen_recorder/bixat_screen_recorder.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -51,9 +53,11 @@ void main() {
     expect(map['displayId'], isNull);
   });
 
-  test('unsupported audio source is rejected before recording starts', () async {
+  test('unsupported audio source is rejected before recording starts',
+      () async {
     await expectLater(
-      BixatScreenRecorder.start(const RecordingOptions(audio: AudioSource.microphone)),
+      BixatScreenRecorder.start(
+          const RecordingOptions(audio: AudioSource.microphone)),
       throwsA(isA<ScreenRecorderException>()
           .having((e) => e.code, 'code', 'unsupported')),
     );
@@ -96,5 +100,8 @@ void main() {
     expect(BixatScreenRecorder.webMimeType, isNull);
     final start = calls.firstWhere((c) => c.method == 'start');
     expect((start.arguments as Map)['onlyThisApp'], isFalse);
-  });
+  },
+      // Uses the method-channel recorder, which only macOS hosts get (CI's
+      // Linux host is unsupported in this release).
+      skip: Platform.isMacOS ? false : 'needs a macOS host');
 }
