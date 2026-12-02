@@ -229,12 +229,16 @@ class WebRecorder extends RecorderPlatform {
       if (!(_stopped?.isCompleted ?? true)) _stopped!.complete();
     }).toJS;
 
-    // The user can end sharing from the browser's own UI; finish cleanly.
+    // The user can end sharing from the browser's own UI; finish cleanly
+    // and tell the app (only once, and not after the app's own stop()).
+    final onEnded = options.onWebEnded;
     for (final track in video) {
       track.addEventListener(
           'ended',
           ((web.Event _) {
-            if (recorder.state != 'inactive') recorder.stop();
+            if (recorder.state == 'inactive') return;
+            recorder.stop();
+            if (onEnded != null) scheduleMicrotask(onEnded);
           }).toJS);
     }
 

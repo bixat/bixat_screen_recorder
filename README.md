@@ -62,6 +62,7 @@ closed the system picker), or `failed`.
 | `keepWebChunks` | true    | **Web only.** `false` keeps nothing in the tab; `stop()` then returns no `bytes`/`url`. |
 | `webChunkInterval` | 1 s  | **Web only.** `MediaRecorder` timeslice. Chrome's MP4 recorder ignores it (see below). |
 | `webDisplayAudio` | true   | **Web only.** `false` doesn't ask the browser to share tab/system audio (Chromium); audio attached with `attachWebAudio` still records under `system`/`both`. |
+| `onWebEnded` | null    | **Web only.** Called when the browser ends the capture itself (its own "Stop sharing", or the shared window closed). Call `stop()` then to finish. Not called when the app stops. |
 
 Options marked as one platform only are ignored everywhere else.
 

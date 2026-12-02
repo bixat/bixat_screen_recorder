@@ -36,6 +36,14 @@ void main() {
         isFalse);
   });
 
+  test('onWebEnded defaults to null and keeps the given callback', () {
+    expect(const RecordingOptions().onWebEnded, isNull);
+    var called = 0;
+    final o = RecordingOptions(onWebEnded: () => called++);
+    o.onWebEnded!();
+    expect(called, 1);
+  });
+
   test('RecordingOptions.toMap sends the audio source by name', () {
     final map = const RecordingOptions(audio: AudioSource.both).toMap();
     expect(map['audio'], 'both');

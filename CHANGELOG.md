@@ -2,6 +2,8 @@
 
 * Web: `RecordingOptions.webDisplayAudio` (default true). `false` skips the
   browser's tab/system audio share while attached page audio still records.
+* Web: `RecordingOptions.onWebEnded` is called when the browser ends the
+  capture itself (its own "Stop sharing"), so the app can finish.
 
 ## 0.2.0
 

@@ -41,6 +41,7 @@ class RecordingOptions {
     this.keepWebChunks = true,
     this.webChunkInterval = const Duration(seconds: 1),
     this.webDisplayAudio = true,
+    this.onWebEnded,
   });
 
   /// Target frame rate. Desktop only emits frames when the screen changes.
@@ -111,6 +112,13 @@ class RecordingOptions {
   /// `attachWebAudio`, so voices aren't doubled. Attached page audio still
   /// records under `system` / `both`.
   final bool webDisplayAudio;
+
+  /// **Web only**: called when the browser ends the capture itself (the
+  /// user pressed the browser's own "Stop sharing", or closed the shared
+  /// window). The recorder has already stopped its `MediaRecorder`; call
+  /// [BixatScreenRecorder.stop] as usual to finish. Not called when the
+  /// app stops the recording.
+  final void Function()? onWebEnded;
 
   Map<String, Object?> toMap() => {
         'fps': fps,
