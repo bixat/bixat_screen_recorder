@@ -264,6 +264,14 @@ BixatScreenRecorder.attachWebAudio(out.stream);
 web the user can leave "share audio" unticked, so check it rather than
 assuming.
 
+## Apps using this package
+
+| App | What it records |
+|-----|-----------------|
+| [Almoltaca](https://almoltaca.com) | Events in a virtual space: records what the meeting host sees and hears. |
+
+Using `bixat_screen_recorder` in your app? Open a pull request to add it here.
+
 ## Development
 
 CI (`.github/workflows/ci.yml`) runs the analyzer and Dart tests, a real
