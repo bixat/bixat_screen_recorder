@@ -235,12 +235,28 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             }
 
             var filter = SCContentFilter(display: display, excludingWindows: [])
-            if !options.onlyThisApp, options.excludeThisApp,
-               let me = content.applications.first(where: {
-                   $0.processID == ProcessInfo.processInfo.processIdentifier
-               }) {
-                filter = SCContentFilter(
-                    display: display, excludingApplications: [me], exceptingWindows: [])
+            if !options.onlyThisApp, options.excludeThisApp {
+                let pid = ProcessInfo.processInfo.processIdentifier
+                if let me = content.applications.first(where: { $0.processID == pid }) {
+                    filter = SCContentFilter(
+                        display: display, excludingApplications: [me], exceptingWindows: [])
+                } else if attempt < 4 {
+                    // A window that was just shown can take a moment to be
+                    // listed as shareable; don't silently record it.
+                    return DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        self.begin(options, attempt: attempt + 1, done)
+                    }
+                } else {
+                    let mine = content.windows.filter {
+                        $0.owningApplication?.processID == pid && $0.isOnScreen
+                    }
+                    if mine.isEmpty {
+                        NSLog("bixat_screen_recorder: excludeThisApp found no shareable "
+                            + "windows of this app; recording the whole display")
+                    } else {
+                        filter = SCContentFilter(display: display, excludingWindows: mine)
+                    }
+                }
             }
             if options.onlyThisApp {
                 switch Self.appFilter(content: content, preferred: display) {
