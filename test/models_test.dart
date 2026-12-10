@@ -67,6 +67,7 @@ void main() {
   test('new options default to today\'s behaviour', () {
     const o = RecordingOptions();
     expect(o.onlyThisApp, isFalse);
+    expect(o.excludeThisApp, isFalse);
     expect(o.onWebChunk, isNull);
     expect(o.keepWebChunks, isTrue);
     expect(o.webChunkInterval, const Duration(seconds: 1));
@@ -84,6 +85,12 @@ void main() {
     expect(map.values.whereType<Function>(), isEmpty,
         reason: 'callbacks must not go over the method channel');
     expect(const RecordingOptions().toMap()['onlyThisApp'], isFalse);
+  });
+
+  test('toMap sends excludeThisApp', () {
+    expect(const RecordingOptions(excludeThisApp: true).toMap()['excludeThisApp'],
+        isTrue);
+    expect(const RecordingOptions().toMap()['excludeThisApp'], isFalse);
   });
 
   test('native platforms ignore the web options', () async {

@@ -1,3 +1,8 @@
+## 0.3.0
+
+* macOS: `RecordingOptions.excludeThisApp` leaves this app's windows (and
+  its audio) out of the recording. Ignored when `onlyThisApp` is true.
+
 ## Unreleased
 
 * Web: `RecordingOptions.webDisplayAudio` (default true). `false` skips the

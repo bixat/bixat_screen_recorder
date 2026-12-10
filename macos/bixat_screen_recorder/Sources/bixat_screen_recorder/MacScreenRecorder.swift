@@ -17,6 +17,8 @@ struct MacRecordingOptions {
     var systemAudio = false
     /// Only this process's windows and audio.
     var onlyThisApp = false
+    /// Everything except this process's windows and audio.
+    var excludeThisApp = false
 
     /// Mic and system audio arrive as separate streams and get mixed after recording.
     var needsMix: Bool { microphone && systemAudio }
@@ -34,6 +36,7 @@ struct MacRecordingOptions {
         microphone = audio == "microphone" || audio == "both"
         systemAudio = audio == "system" || audio == "both"
         onlyThisApp = args["onlyThisApp"] as? Bool ?? false
+        excludeThisApp = args["excludeThisApp"] as? Bool ?? false
     }
 }
 
@@ -232,6 +235,13 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             }
 
             var filter = SCContentFilter(display: display, excludingWindows: [])
+            if !options.onlyThisApp, options.excludeThisApp,
+               let me = content.applications.first(where: {
+                   $0.processID == ProcessInfo.processInfo.processIdentifier
+               }) {
+                filter = SCContentFilter(
+                    display: display, excludingApplications: [me], exceptingWindows: [])
+            }
             if options.onlyThisApp {
                 switch Self.appFilter(content: content, preferred: display) {
                 case .failure(let e):

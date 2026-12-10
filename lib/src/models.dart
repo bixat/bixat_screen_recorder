@@ -37,6 +37,7 @@ class RecordingOptions {
     this.displayId,
     this.outputPath,
     this.onlyThisApp = false,
+    this.excludeThisApp = false,
     this.onWebChunk,
     this.keepWebChunks = true,
     this.webChunkInterval = const Duration(seconds: 1),
@@ -82,6 +83,12 @@ class RecordingOptions {
   ///   app's audio output only. See the README for audio played through
   ///   voice-processing I/O (WebRTC/Agora calls).
   final bool onlyThisApp;
+
+  /// **macOS only** (ignored elsewhere): excludes this app's windows and
+  /// audio from the capture, e.g. a countdown or stop-control overlay.
+  /// Ignored when [onlyThisApp] is true. If this app has no window yet, the
+  /// whole display is captured as usual.
+  final bool excludeThisApp;
 
   /// **Web only** (ignored elsewhere): receives the recording in pieces
   /// while it records, e.g. to upload it as it goes.
@@ -129,6 +136,7 @@ class RecordingOptions {
         'audio': audio.name,
         'outputPath': outputPath,
         'onlyThisApp': onlyThisApp,
+        'excludeThisApp': excludeThisApp,
       };
 }
 

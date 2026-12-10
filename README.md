@@ -57,6 +57,7 @@ closed the system picker), or `failed`.
 | `audio`         | `none`  | `none` / `microphone` / `system` / `both`. See [Audio](#audio). |
 | `displayId`     | main    | Desktop only. Use `BixatScreenRecorder.getDisplays()`. |
 | `outputPath`    | temp    | Not used on web. |
+| `excludeThisApp` | false | **macOS only.** Exclude this app's windows (e.g. a countdown or stop overlay) from the recording. With ScreenCaptureKit on macOS 13+ this also excludes this app's audio. Ignored when `onlyThisApp` is true. |
 | `onlyThisApp`   | false   | **macOS only.** Record only this app's windows and sound. See [Recording only your app (macOS)](#recording-only-your-app-macos). |
 | `onWebChunk`    | null    | **Web only.** Receives the recording in pieces while it records. See [Streaming the recording (web)](#streaming-the-recording-web). |
 | `keepWebChunks` | true    | **Web only.** `false` keeps nothing in the tab; `stop()` then returns no `bytes`/`url`. |
