@@ -151,6 +151,7 @@ class RecordedVideo {
     this.width,
     this.height,
     this.hasAudio = false,
+    this.firstFrameHostTime,
   });
 
   /// File path on desktop and mobile. `null` on web.
@@ -174,6 +175,13 @@ class RecordedVideo {
   /// Whether the file contains an audio track. Can be false even when audio
   /// was requested, e.g. on web when the user didn't tick "share audio".
   final bool hasAudio;
+
+  /// **macOS only** (`null` elsewhere): when the video's first frame was
+  /// captured, in seconds on the host clock (`mach_absolute_time`, the same
+  /// clock as `CACurrentMediaTime()` and `ProcessInfo.systemUptime`).
+  /// Video time 0 is this moment, so subtracting it lines up events you
+  /// timestamped on that clock (cursor, clicks, keys) with the video.
+  final double? firstFrameHostTime;
 
   /// Suggested file extension (`mp4` or `webm`).
   String get extension => mimeType.contains('webm') ? 'webm' : 'mp4';

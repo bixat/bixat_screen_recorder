@@ -19,7 +19,8 @@ class ChannelRecorder extends RecorderPlatform {
   }
 
   @override
-  Future<bool> isSupported() async => await _invoke<bool>('isSupported') ?? false;
+  Future<bool> isSupported() async =>
+      await _invoke<bool>('isSupported') ?? false;
 
   @override
   Future<bool> hasPermission() async =>
@@ -36,17 +37,18 @@ class ChannelRecorder extends RecorderPlatform {
     final list = await _invoke<List<Object?>>('getDisplays') ?? const [];
     return [
       for (final d in list.cast<Map<Object?, Object?>>())
-        RecorderDisplay(id: (d['id'] as num).toInt(), title: d['title'] as String),
+        RecorderDisplay(
+            id: (d['id'] as num).toInt(), title: d['title'] as String),
     ];
   }
 
   @override
   Future<Set<AudioSource>> supportedAudioSources() async {
-    final names = await _invoke<List<Object?>>('supportedAudioSources') ?? const [];
+    final names =
+        await _invoke<List<Object?>>('supportedAudioSources') ?? const [];
     return {
       AudioSource.none,
-      for (final n in names)
-        ...AudioSource.values.where((s) => s.name == n),
+      for (final n in names) ...AudioSource.values.where((s) => s.name == n),
     };
   }
 
@@ -67,6 +69,7 @@ class ChannelRecorder extends RecorderPlatform {
       width: (r['width'] as num?)?.toInt(),
       height: (r['height'] as num?)?.toInt(),
       hasAudio: r['hasAudio'] as bool? ?? false,
+      firstFrameHostTime: (r['firstFrameHostTime'] as num?)?.toDouble(),
     );
   }
 }

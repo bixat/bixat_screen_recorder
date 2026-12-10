@@ -5,6 +5,14 @@
 
 ## Unreleased
 
+* macOS: `RecordedVideo.firstFrameHostTime`, the host-clock time (seconds,
+  same clock as `CACurrentMediaTime()`) of the video's first frame, i.e. of
+  video t = 0. Use it to line up your own timestamped events with the video.
+  `null` on other platforms.
+* macOS: when the writer fails or can't finalize, `stop()` no longer deletes
+  the partial recording. It stays at `outputPath` (it plays up to the last
+  fragment) and the error message names its path.
+
 * Web: `RecordingOptions.webDisplayAudio` (default true). `false` skips the
   browser's tab/system audio share while attached page audio still records.
 * Web: `RecordingOptions.onWebEnded` is called when the browser ends the

@@ -173,6 +173,9 @@ user's click. `stop()` returns `video.url` (a `blob:` URL) and `video.bytes`. Ca
   front. This is a fast copy without re-encoding, but it reads and writes
   the whole file once, so `stop()` on a long recording takes a few seconds
   and briefly needs twice the disk space.
+  If the writer fails or the file can't be finalized, `stop()` throws
+  `failed` but leaves the partial recording at `outputPath`; the error
+  message names it.
 * The recording can't be started while the screen is locked or asleep:
   macOS then lists no displays.
 
@@ -264,6 +267,12 @@ BixatScreenRecorder.attachWebAudio(out.stream);
 `RecordedVideo.hasAudio` reports whether audio was actually captured. On
 web the user can leave "share audio" unticked, so check it rather than
 assuming.
+
+On macOS, `RecordedVideo.firstFrameHostTime` is when the first frame was
+captured, in seconds on the host clock (`CACurrentMediaTime()` in Swift).
+Video time 0 is that moment. If you log your own events (cursor moves,
+clicks, key presses) with that clock, subtract it to get their video time.
+It is `null` on other platforms.
 
 ## Apps using this package
 

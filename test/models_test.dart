@@ -7,6 +7,11 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final calls = <MethodCall>[];
+  Map<String, Object?> stopResult = {
+    'path': '/tmp/x.mp4',
+    'durationMs': 1000,
+    'hasAudio': false,
+  };
   // On a macOS host the recorder talks to the native plugin over this
   // channel; pretend the platform supports no audio.
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -16,7 +21,7 @@ void main() {
     return switch (call.method) {
       'supportedAudioSources' => ['none'],
       'start' => null,
-      'stop' => {'path': '/tmp/x.mp4', 'durationMs': 1000, 'hasAudio': false},
+      'stop' => stopResult,
       _ => null,
     };
   });
@@ -88,7 +93,8 @@ void main() {
   });
 
   test('toMap sends excludeThisApp', () {
-    expect(const RecordingOptions(excludeThisApp: true).toMap()['excludeThisApp'],
+    expect(
+        const RecordingOptions(excludeThisApp: true).toMap()['excludeThisApp'],
         isTrue);
     expect(const RecordingOptions().toMap()['excludeThisApp'], isFalse);
   });
@@ -111,4 +117,20 @@ void main() {
       // Uses the method-channel recorder, which only macOS hosts get (CI's
       // Linux host is unsupported in this release).
       skip: Platform.isMacOS ? false : 'needs a macOS host');
+
+  test('stop() passes the first frame host time through (macOS)', () async {
+    stopResult = {
+      'path': '/tmp/x.mp4',
+      'durationMs': 1000,
+      'hasAudio': false,
+      'firstFrameHostTime': 1234.5,
+    };
+    await BixatScreenRecorder.start(const RecordingOptions());
+    final video = await BixatScreenRecorder.stop();
+    expect(video.firstFrameHostTime, 1234.5);
+
+    stopResult = {'path': '/tmp/x.mp4', 'durationMs': 1000};
+    await BixatScreenRecorder.start(const RecordingOptions());
+    expect((await BixatScreenRecorder.stop()).firstFrameHostTime, isNull);
+  }, skip: Platform.isMacOS ? false : 'needs a macOS host');
 }

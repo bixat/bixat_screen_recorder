@@ -528,6 +528,12 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
         needsMix = false
     }
 
+    /// Error-message suffix naming the partial recording that was kept.
+    static func keptNote(_ url: URL) -> String {
+        FileManager.default.fileExists(atPath: url.path)
+            ? " (partial recording kept at \(url.path))" : ""
+    }
+
     private func finish(
         end: CMTime, _ respond: @escaping (Result<[String: Any], RecorderError>) -> Void
     ) {
@@ -536,9 +542,11 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             return respond(.failure(.failed("No frames were captured")))
         }
         guard writer.status == .writing else {
+            // Keep the file: the fragments written before the failure still
+            // play, and the caller may be able to salvage them.
             let message = "Writer failed: " + RecorderError.describe(writer.error)
+                + Self.keptNote(writeURL)
             reset()
-            try? FileManager.default.removeItem(at: writeURL)
             return respond(.failure(.failed(message)))
         }
 
@@ -558,15 +566,19 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             "width": Int(size.width),
             "height": Int(size.height),
             "hasAudio": audioSamples > 0,
+            // Host clock (same as CACurrentMediaTime): video t = 0.
+            "firstFrameHostTime": CMTimeGetSeconds(firstTime),
         ]
         let needsMix = self.needsMix
         reset()
 
         writer.finishWriting {
             guard writer.status == .completed else {
-                try? FileManager.default.removeItem(at: writeURL)
+                // Keep the fragmented movie: everything up to the last
+                // fragment still plays and can be salvaged.
                 return respond(.failure(.failed(
-                    "Failed to finalize video: " + RecorderError.describe(writer.error))))
+                    "Failed to finalize video: " + RecorderError.describe(writer.error)
+                        + Self.keptNote(writeURL))))
             }
             AudioMixer.finalizeRecording(at: writeURL, mixAudio: needsMix) { error in
                 if let error = error {
