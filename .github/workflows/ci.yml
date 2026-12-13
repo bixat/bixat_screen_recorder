@@ -45,6 +45,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
@@ -53,9 +55,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libpipewire-0.3-dev libdbus-1-dev libclang-dev clang pkg-config
-      # Encodes synthetic frames to MP4 and reads it back. The live screen
-      # capture test is #[ignore]d (CI runners have no screen to share).
-      - run: cargo test --release
+      # Windows also runs tests/windows_smoke.rs (live Graphics Capture +
+      # Media Foundation). Those tests print "SKIPPED: ..." and pass when the
+      # runner has no capture support or audio device; --nocapture shows why.
+      - run: cargo test --release -- --nocapture
+        working-directory: rust
+      - run: cargo clippy --all-targets -- -D warnings
         working-directory: rust
 
   build:

@@ -1,4 +1,14 @@
-//! Plain Rust shared by every backend: error codes and the capture-event sink.
+//! Plain Rust shared by every backend: error codes, the capture-event sink,
+//! PCM mixing, bitrate/size rules and BGRA scaling.
+
+// Used by the Windows backend now and by Linux once it records.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) mod audio_mix;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) mod bitrate;
+// Only Windows scales frames on the CPU.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) mod scale;
 
 use crate::api::recorder::CaptureEvent;
 use crate::frb_generated::StreamSink;
@@ -11,6 +21,8 @@ pub(crate) enum ErrorCode {
     Unsupported,
     EncoderMissing,
     AlreadyRecording,
+    /// `stop_recording` while nothing is recording.
+    NotRecording,
     Cancelled,
     Failed,
 }
@@ -21,6 +33,7 @@ impl ErrorCode {
             ErrorCode::Unsupported => "unsupported",
             ErrorCode::EncoderMissing => "encoder_missing",
             ErrorCode::AlreadyRecording => "already_recording",
+            ErrorCode::NotRecording => "not_recording",
             ErrorCode::Cancelled => "cancelled",
             ErrorCode::Failed => "failed",
         }
@@ -62,6 +75,7 @@ mod tests {
             (ErrorCode::Unsupported, "unsupported: x"),
             (ErrorCode::EncoderMissing, "encoder_missing: x"),
             (ErrorCode::AlreadyRecording, "already_recording: x"),
+            (ErrorCode::NotRecording, "not_recording: x"),
             (ErrorCode::Cancelled, "cancelled: x"),
             (ErrorCode::Failed, "failed: x"),
         ];

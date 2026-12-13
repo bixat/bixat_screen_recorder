@@ -60,6 +60,7 @@ class DesktopRecorder extends RecorderPlatform {
     'unsupported',
     'encoder_missing',
     'already_recording',
+    'not_recording',
     'cancelled',
     'failed',
   };
@@ -83,10 +84,10 @@ class DesktopRecorder extends RecorderPlatform {
   Stream<String> get onCaptureEnded => _captureEnded;
 
   @override
-  Future<bool> isSupported() async {
-    await _api.init();
-    return _api.isSupported();
-  }
+  Future<bool> isSupported() => _guard(() async {
+        await _api.init();
+        return _api.isSupported();
+      });
 
   /// Neither Windows nor Linux asks for a screen-recording permission up
   /// front (Wayland's portal asks on every start).
@@ -97,23 +98,23 @@ class DesktopRecorder extends RecorderPlatform {
   Future<bool> requestPermission() async => true;
 
   @override
-  Future<List<RecorderDisplay>> getDisplays() async {
-    await _api.init();
-    return [
-      for (final d in await _api.getDisplays())
-        RecorderDisplay(id: d.id, title: d.title),
-    ];
-  }
+  Future<List<RecorderDisplay>> getDisplays() => _guard(() async {
+        await _api.init();
+        return [
+          for (final d in await _api.getDisplays())
+            RecorderDisplay(id: d.id, title: d.title),
+        ];
+      });
 
   @override
-  Future<Set<AudioSource>> supportedAudioSources() async {
-    await _api.init();
-    return {for (final m in await _api.supportedAudio()) _fromMode(m)};
-  }
+  Future<Set<AudioSource>> supportedAudioSources() => _guard(() async {
+        await _api.init();
+        return {for (final m in await _api.supportedAudio()) _fromMode(m)};
+      });
 
   @override
   Future<void> start(RecordingOptions options) async {
-    await _api.init();
+    await _guard(_api.init);
     final path = options.outputPath ??
         '${Directory.systemTemp.path}${Platform.pathSeparator}'
             'bixat_recording_${DateTime.now().millisecondsSinceEpoch}.mp4';
@@ -132,7 +133,7 @@ class DesktopRecorder extends RecorderPlatform {
 
   @override
   Future<RecordedVideo> stop() async {
-    await _api.init();
+    await _guard(_api.init);
     final r = await _guard(_api.stopRecording);
     return RecordedVideo(
       path: r.path,
@@ -146,11 +147,19 @@ class DesktopRecorder extends RecorderPlatform {
   }
 
   /// Turns a Rust `"<code>: <message>"` error into a [ScreenRecorderException].
+  /// Anything else (a Rust panic, the library failing to load) becomes a
+  /// `failed` one, so callers only ever see [ScreenRecorderException].
   Future<T> _guard<T>(Future<T> Function() call) async {
     try {
       return await call();
     } on AnyhowException catch (e) {
       throw _exception(e.message);
+    } on ScreenRecorderException {
+      rethrow;
+    } on PanicException catch (e) {
+      throw ScreenRecorderException('failed', 'Rust panic: ${e.message}');
+    } catch (e) {
+      throw ScreenRecorderException('failed', e.toString());
     }
   }
 

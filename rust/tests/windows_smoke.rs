@@ -1,0 +1,180 @@
+//! Live recordings on Windows. They need a desktop session with Graphics
+//! Capture; where that (or an audio device) is missing they print why and
+//! return early instead of failing.
+#![cfg(windows)]
+
+use bixat_screen_recorder::api::recorder::{
+    host_time_now, is_supported, start_recording, stop_recording, supported_audio, AudioMode,
+    RecordingConfig, RecordingResult,
+};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+use windows::core::HSTRING;
+use windows::Win32::Media::MediaFoundation::{
+    IMFSourceReader, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFShutdown, MFStartup,
+    MFSTARTUP_FULL, MF_MT_MAJOR_TYPE, MF_PD_DURATION, MF_SOURCE_READER_MEDIASOURCE, MF_VERSION,
+};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+/// The recorder is a process-wide singleton: one test at a time.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn config(name: &str, audio: AudioMode) -> RecordingConfig {
+    let path: PathBuf =
+        std::env::temp_dir().join(format!("bixat_smoke_{name}_{}.mp4", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    RecordingConfig {
+        output_path: path.to_string_lossy().into_owned(),
+        fps: 30,
+        display_id: None,
+        show_cursor: true,
+        max_resolution: Some(720),
+        bitrate_kbps: None,
+        audio,
+        exclude_this_app: false,
+        cursor_log_path: None,
+    }
+}
+
+/// Starts a recording, or explains why this machine can't.
+fn try_start(config: RecordingConfig) -> bool {
+    if !is_supported() {
+        println!("SKIPPED: is_supported() is false (no Graphics Capture / Media Foundation)");
+        return false;
+    }
+    match start_recording(config) {
+        Ok(()) => true,
+        Err(e) if e.to_string().contains("screen capture") => {
+            println!("SKIPPED: Graphics Capture unavailable here: {e}");
+            false
+        }
+        Err(e) => panic!("start_recording failed: {e}"),
+    }
+}
+
+fn record_for(config: RecordingConfig, seconds: f64) -> Option<(RecordingResult, f64)> {
+    let started_at = host_time_now();
+    if !try_start(config) {
+        return None;
+    }
+    std::thread::sleep(Duration::from_secs_f64(seconds));
+    match stop_recording() {
+        Ok(r) => Some((r, started_at)),
+        Err(e) if e.to_string().contains("no frames") => {
+            println!("SKIPPED: the capture delivered no frames: {e}");
+            None
+        }
+        Err(e) => panic!("stop_recording failed: {e}"),
+    }
+}
+
+/// Duration (seconds) and whether there's an audio stream, read back with
+/// Media Foundation.
+fn probe(path: &str) -> (f64, bool) {
+    // SAFETY: plain MF/COM calls on this thread with valid arguments.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        MFStartup(MF_VERSION, MFSTARTUP_FULL).expect("MFStartup");
+        let reader: IMFSourceReader =
+            MFCreateSourceReaderFromURL(&HSTRING::from(path), None).expect("open recorded MP4");
+        let duration = reader
+            .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
+            .ok()
+            .and_then(|v| u64::try_from(&v).ok())
+            .unwrap_or(0);
+        let mut has_audio = false;
+        let mut i = 0;
+        while let Ok(t) = reader.GetNativeMediaType(i, 0) {
+            if t.GetGUID(&MF_MT_MAJOR_TYPE).ok() == Some(MFMediaType_Audio) {
+                has_audio = true;
+            }
+            i += 1;
+        }
+        drop(reader);
+        let _ = MFShutdown();
+        (duration as f64 / 1e7, has_audio)
+    }
+}
+
+#[test]
+fn records_two_seconds() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((r, started_at)) = record_for(config("two", AudioMode::None), 2.0) else {
+        return;
+    };
+    let seconds = r.duration_ms as f64 / 1000.0;
+    assert!(
+        (1.8..=2.4).contains(&seconds),
+        "duration_ms = {}",
+        r.duration_ms
+    );
+    assert!(r.width > 0 && r.width % 2 == 0, "width = {}", r.width);
+    assert!(r.height > 0 && r.height % 2 == 0, "height = {}", r.height);
+    let first = r.first_frame_host_time.expect("first_frame_host_time");
+    assert!(
+        (first - started_at).abs() < 1.0,
+        "first frame {first}, start {started_at}"
+    );
+    let (file_seconds, _) = probe(&r.path);
+    assert!(
+        (1.6..=2.6).contains(&file_seconds),
+        "file duration {file_seconds}"
+    );
+    assert!(!std::path::Path::new(&format!("{}.tmp", r.path)).exists());
+    let _ = std::fs::remove_file(&r.path);
+}
+
+#[test]
+fn short_recording_under_one_second_is_valid() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((r, _)) = record_for(config("short", AudioMode::None), 0.4) else {
+        return;
+    };
+    assert!(r.duration_ms > 0);
+    let (file_seconds, _) = probe(&r.path);
+    assert!(file_seconds > 0.0, "file duration {file_seconds}");
+    let _ = std::fs::remove_file(&r.path);
+}
+
+#[test]
+fn mic_with_silence_has_audio_track() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if !supported_audio().contains(&AudioMode::Mic) {
+        println!("SKIPPED: no microphone endpoint");
+        return;
+    }
+    let Some((r, _)) = record_for(config("mic", AudioMode::Mic), 1.0) else {
+        return;
+    };
+    assert!(r.has_audio);
+    let (_, has_audio) = probe(&r.path);
+    assert!(has_audio, "no audio stream in {}", r.path);
+    let _ = std::fs::remove_file(&r.path);
+}
+
+#[test]
+fn start_twice_is_already_recording() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let first = config("twice", AudioMode::None);
+    let path = first.output_path.clone();
+    if !try_start(first) {
+        return;
+    }
+    let second = start_recording(config("twice2", AudioMode::None));
+    let stopped = stop_recording();
+    let e = second.expect_err("second start must fail");
+    assert!(e.to_string().starts_with("already_recording:"), "{e}");
+    if let Ok(r) = stopped {
+        let _ = std::fs::remove_file(r.path);
+    } else {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+fn stop_when_idle_is_not_recording() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let e = stop_recording().expect_err("nothing is recording");
+    assert!(e.to_string().starts_with("not_recording:"), "{e}");
+}

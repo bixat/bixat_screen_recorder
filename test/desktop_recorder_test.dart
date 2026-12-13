@@ -12,10 +12,14 @@ class FakeRustApi implements DesktopRustApi {
   rust.RecordingConfig? started;
   Object? startError;
   rust.RecordingResult? stopResult;
+  Object? stopError;
+  Object? initError;
   final events = StreamController<rust.CaptureEvent>.broadcast();
 
   @override
-  Future<void> init() async {}
+  Future<void> init() async {
+    if (initError != null) throw initError!;
+  }
 
   @override
   Future<bool> isSupported() async => true;
@@ -35,7 +39,10 @@ class FakeRustApi implements DesktopRustApi {
   }
 
   @override
-  Future<rust.RecordingResult> stopRecording() async => stopResult!;
+  Future<rust.RecordingResult> stopRecording() async {
+    if (stopError != null) throw stopError!;
+    return stopResult!;
+  }
 
   @override
   Stream<rust.CaptureEvent> captureEvents() => events.stream;
@@ -96,6 +103,46 @@ void main() {
       throwsA(isA<ScreenRecorderException>()
           .having((e) => e.code, 'code', 'failed')
           .having((e) => e.message, 'message', 'something broke')),
+    );
+  });
+
+  test('stop while idle is not_recording', () async {
+    api.stopError = AnyhowException('not_recording: no recording in progress');
+
+    await expectLater(
+      recorder.stop(),
+      throwsA(isA<ScreenRecorderException>()
+          .having((e) => e.code, 'code', 'not_recording')
+          .having((e) => e.message, 'message', 'no recording in progress')),
+    );
+  });
+
+  test('a Rust panic becomes a "failed" ScreenRecorderException', () async {
+    api.startError = PanicException('index out of bounds');
+
+    await expectLater(
+      recorder.start(const RecordingOptions()),
+      throwsA(isA<ScreenRecorderException>()
+          .having((e) => e.code, 'code', 'failed')
+          .having((e) => e.message, 'message', contains('index out of bounds'))),
+    );
+  });
+
+  test('a failed library init becomes a "failed" ScreenRecorderException',
+      () async {
+    api.initError = StateError('Failed to load dynamic library');
+
+    await expectLater(
+      recorder.stop(),
+      throwsA(isA<ScreenRecorderException>()
+          .having((e) => e.code, 'code', 'failed')
+          .having((e) => e.message, 'message',
+              contains('Failed to load dynamic library'))),
+    );
+    await expectLater(
+      recorder.isSupported(),
+      throwsA(isA<ScreenRecorderException>()
+          .having((e) => e.code, 'code', 'failed')),
     );
   });
 
