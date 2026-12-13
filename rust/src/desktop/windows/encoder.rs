@@ -371,3 +371,141 @@ fn copy_streams(src: &str, dst: &str) -> windows::core::Result<()> {
     }
     Ok(())
 }
+
+/// Drives the encoder with synthetic frames and a tone, so the MF paths are
+/// tested without capture or audio devices.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::windows::support::{Com, MediaFoundation};
+    use windows::Win32::Media::MediaFoundation::{MF_PD_DURATION, MF_SOURCE_READER_MEDIASOURCE};
+
+    /// Top-level MP4 box types, in order.
+    fn top_level_boxes(path: &str) -> Vec<String> {
+        let data = std::fs::read(path).expect("read MP4");
+        let mut boxes = Vec::new();
+        let mut at = 0usize;
+        while at + 8 <= data.len() {
+            let mut size = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+            boxes.push(String::from_utf8_lossy(&data[at + 4..at + 8]).into_owned());
+            if size == 1 && at + 16 <= data.len() {
+                size = u64::from_be_bytes(data[at + 8..at + 16].try_into().unwrap()) as usize;
+            } else if size == 0 {
+                break;
+            }
+            if size < 8 {
+                break;
+            }
+            at += size;
+        }
+        boxes
+    }
+
+    /// (duration in seconds, has an audio stream).
+    fn probe(path: &str) -> (f64, bool) {
+        // SAFETY: MF is started by the caller; plain reads.
+        unsafe {
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), None).expect("open MP4");
+            let duration = reader
+                .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
+                .ok()
+                .and_then(|v| u64::try_from(&v).ok())
+                .unwrap_or(0);
+            let mut has_audio = false;
+            let mut i = 0;
+            while let Ok(t) = reader.GetNativeMediaType(i, 0) {
+                if t.GetGUID(&MF_MT_MAJOR_TYPE).ok() == Some(MFMediaType_Audio) {
+                    has_audio = true;
+                }
+                i += 1;
+            }
+            (duration as f64 / 1e7, has_audio)
+        }
+    }
+
+    #[test]
+    fn synthetic_frames_and_tone_become_a_normal_mp4() {
+        let _com = Com::init();
+        let Ok(_mf) = MediaFoundation::start() else {
+            println!("SKIPPED: Media Foundation is not available");
+            return;
+        };
+        let path = std::env::temp_dir()
+            .join(format!("bixat_encoder_test_{}.mp4", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        let (width, height, fps) = (320u32, 240u32, 30u32);
+        let mut encoder = Encoder::create(EncoderConfig {
+            path: path.clone(),
+            width,
+            height,
+            fps,
+            bitrate_kbps: 1000,
+            audio: true,
+        })
+        .expect("create encoder");
+
+        let frame_duration = 10_000_000 / i64::from(fps);
+        let audio_per_frame = (SAMPLE_RATE / fps) as usize;
+        for n in 0..60u32 {
+            // A moving gradient, so frames differ.
+            let frame: Vec<u8> = (0..width * height)
+                .flat_map(|i| {
+                    [
+                        (i % width + n * 4) as u8,
+                        (i / width) as u8,
+                        (n * 4) as u8,
+                        255,
+                    ]
+                })
+                .collect();
+            encoder
+                .write_video(&frame, i64::from(n) * frame_duration, frame_duration)
+                .expect("write video");
+            // 440 Hz tone for this frame's span.
+            let start = n as usize * audio_per_frame;
+            let pcm: Vec<i16> = (start..start + audio_per_frame)
+                .flat_map(|s| {
+                    let v = ((s as f64 * 440.0 * std::f64::consts::TAU / f64::from(SAMPLE_RATE))
+                        .sin()
+                        * 8000.0) as i16;
+                    [v, v]
+                })
+                .collect();
+            encoder
+                .write_audio(&pcm, start as i64 * 10_000_000 / i64::from(SAMPLE_RATE))
+                .expect("write audio");
+        }
+        let fragmented = encoder.fragmented();
+        println!(
+            "encoder setup used: attempt {} (fragmented: {fragmented}, hardware: {})",
+            encoder.attempt, ATTEMPTS[encoder.attempt].hardware
+        );
+        encoder.finish().expect("finalize");
+        if fragmented {
+            let before = top_level_boxes(&path);
+            println!("fragmented boxes: {before:?}");
+            assert!(
+                before.iter().any(|b| b == "moof"),
+                "expected fragments: {before:?}"
+            );
+            remux_to_mp4(&path).expect("remux");
+        }
+
+        let boxes = top_level_boxes(&path);
+        println!("final boxes: {boxes:?}");
+        assert!(boxes.iter().any(|b| b == "moov"), "{boxes:?}");
+        assert!(
+            !boxes.iter().any(|b| b == "moof"),
+            "still fragmented: {boxes:?}"
+        );
+        assert!(
+            !Path::new(&format!("{path}.tmp")).exists(),
+            "left a .tmp file"
+        );
+        let (seconds, has_audio) = probe(&path);
+        assert!((1.8..=2.2).contains(&seconds), "duration {seconds}");
+        assert!(has_audio, "no audio stream");
+        let _ = std::fs::remove_file(&path);
+    }
+}

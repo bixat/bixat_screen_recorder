@@ -39,7 +39,8 @@ const POOL_BUFFERS: i32 = 2;
 #[derive(Default)]
 pub(crate) struct CaptureShared {
     /// The newest frame, BGRA at the output size, tightly packed.
-    pub latest: Mutex<Option<Vec<u8>>>,
+    /// Shared so the encoder can take it and release the lock at once.
+    pub latest: Mutex<Option<Arc<Vec<u8>>>>,
     /// `SystemRelativeTime` of the first frame, in seconds (QPC clock).
     pub first_frame_time: Mutex<Option<f64>>,
     /// The capture item closed (monitor unplugged, session ended by the OS).
@@ -58,6 +59,12 @@ struct Copier {
     pool_size: SizeInt32,
     out_w: u32,
     out_h: u32,
+    /// Frames closer than this (100 ns units) to the last processed one are
+    /// dropped before any copying: the monitor refreshes at 60–144 Hz, the
+    /// video only needs `fps`.
+    min_interval: i64,
+    /// `SystemRelativeTime` of the last processed frame.
+    last_processed: Option<i64>,
 }
 
 // SAFETY: ID3D11Device and IDirect3DDevice are free-threaded; the immediate
@@ -103,12 +110,14 @@ fn create_device(
 }
 
 impl Capture {
-    /// Starts capturing `monitor`. The video size is the monitor size
-    /// scaled by `max_resolution` (see `fit_resolution`).
-    pub(crate) fn start(
+    /// Prepares capturing `monitor`; frames flow after [`Capture::begin`].
+    /// The video size is the monitor size scaled by `max_resolution` (see
+    /// `fit_resolution`).
+    pub(crate) fn new(
         monitor: &Monitor,
         show_cursor: bool,
         max_resolution: Option<u32>,
+        fps: u32,
         shared: Arc<CaptureShared>,
     ) -> windows::core::Result<Self> {
         // GPU-less machines (VMs, CI) only have WARP.
@@ -153,6 +162,10 @@ impl Capture {
             pool_size: size,
             out_w: width,
             out_h: height,
+            // 3/4 of a frame period: jitter around exactly 1/fps (fps equal
+            // to the refresh rate) must not drop every other frame.
+            min_interval: 10_000_000 * 3 / 4 / i64::from(fps.max(1)),
+            last_processed: None,
         });
         let frame_shared = shared.clone();
         let arrived_token = pool.FrameArrived(&TypedEventHandler::<
@@ -183,7 +196,6 @@ impl Capture {
                 Ok(())
             }),
         )?;
-        session.StartCapture()?;
         Ok(Capture {
             item,
             pool,
@@ -193,6 +205,14 @@ impl Capture {
             width,
             height,
         })
+    }
+}
+
+impl Capture {
+    /// Starts the frame flow. Called last in setup, so the first frame
+    /// (time 0 of the video) is not older than `start_recording`'s return.
+    pub(crate) fn begin(&self) -> windows::core::Result<()> {
+        self.session.StartCapture()
     }
 }
 
@@ -212,6 +232,12 @@ fn on_frame(
     frame: &Direct3D11CaptureFrame,
     shared: &CaptureShared,
 ) -> windows::core::Result<()> {
+    let time = frame.SystemRelativeTime()?.Duration;
+    if let Some(last) = copier.last_processed {
+        if time - last < copier.min_interval {
+            return Ok(());
+        }
+    }
     let content = frame.ContentSize()?;
     if content.Width != copier.pool_size.Width || content.Height != copier.pool_size.Height {
         // The monitor changed resolution: resize the pool; later frames have
@@ -276,12 +302,14 @@ fn on_frame(
         scaled
     };
 
+    copier.last_processed = Some(time);
     if let Ok(mut first) = shared.first_frame_time.lock() {
         if first.is_none() {
             // TimeSpan: 100 ns units of QueryPerformanceCounter time.
-            *first = Some(frame.SystemRelativeTime()?.Duration as f64 / 1e7);
+            *first = Some(time as f64 / 1e7);
         }
     }
+    let scaled = Arc::new(scaled);
     if let Ok(mut latest) = shared.latest.lock() {
         *latest = Some(scaled);
     }

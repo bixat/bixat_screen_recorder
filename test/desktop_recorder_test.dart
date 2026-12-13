@@ -139,11 +139,15 @@ void main() {
           .having((e) => e.message, 'message',
               contains('Failed to load dynamic library'))),
     );
-    await expectLater(
-      recorder.isSupported(),
-      throwsA(isA<ScreenRecorderException>()
-          .having((e) => e.code, 'code', 'failed')),
-    );
+  });
+
+  test('without the native library nothing is supported', () async {
+    api.initError = ArgumentError("Failed to load dynamic library "
+        "'libbixat_screen_recorder.so'");
+
+    expect(await recorder.isSupported(), isFalse);
+    expect(await recorder.supportedAudioSources(), {AudioSource.none});
+    expect(await recorder.getDisplays(), isEmpty);
   });
 
   test('CaptureEvent.ended arrives on onCaptureEnded', () async {

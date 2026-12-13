@@ -85,9 +85,22 @@ class DesktopRecorder extends RecorderPlatform {
 
   @override
   Future<bool> isSupported() => _guard(() async {
-        await _api.init();
+        if (!await _loaded()) return false;
         return _api.isSupported();
       });
+
+  /// Whether the native library loaded. Queries answer "nothing supported"
+  /// when it didn't (e.g. `flutter test` on a Linux/Windows host), so
+  /// `start` rejects unsupported options before any native call; `start` and
+  /// `stop` themselves still report the load error as `failed`.
+  Future<bool> _loaded() async {
+    try {
+      await _api.init();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// Neither Windows nor Linux asks for a screen-recording permission up
   /// front (Wayland's portal asks on every start).
@@ -99,7 +112,7 @@ class DesktopRecorder extends RecorderPlatform {
 
   @override
   Future<List<RecorderDisplay>> getDisplays() => _guard(() async {
-        await _api.init();
+        if (!await _loaded()) return const [];
         return [
           for (final d in await _api.getDisplays())
             RecorderDisplay(id: d.id, title: d.title),
@@ -108,7 +121,7 @@ class DesktopRecorder extends RecorderPlatform {
 
   @override
   Future<Set<AudioSource>> supportedAudioSources() => _guard(() async {
-        await _api.init();
+        if (!await _loaded()) return const {AudioSource.none};
         return {for (final m in await _api.supportedAudio()) _fromMode(m)};
       });
 

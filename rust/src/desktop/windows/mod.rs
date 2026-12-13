@@ -141,10 +141,11 @@ fn setup(config: &RecordingConfig, display: usize) -> anyhow::Result<Pipeline> {
         .get(display)
         .ok_or_else(|| err(ErrorCode::Failed, format!("no display with id {display}")))?;
     let shared = Arc::new(CaptureShared::default());
-    let capture = Capture::start(
+    let capture = Capture::new(
         monitor,
         config.show_cursor,
         config.max_resolution,
+        config.fps,
         shared.clone(),
     )
     .map_err(|e| err(ErrorCode::Failed, format!("screen capture: {e}")))?;
@@ -159,6 +160,11 @@ fn setup(config: &RecordingConfig, display: usize) -> anyhow::Result<Pipeline> {
             .unwrap_or_else(|| default_kbps(capture.width, capture.height, config.fps)),
         audio: audio.is_some(),
     })?;
+    // Last: frames (and the video's time 0) only start once everything else
+    // is ready, so slow encoder/audio setup doesn't count as recording time.
+    capture
+        .begin()
+        .map_err(|e| err(ErrorCode::Failed, format!("screen capture: {e}")))?;
     Ok(Pipeline {
         capture,
         shared,
@@ -202,7 +208,8 @@ fn record(
     };
     let _ = ready.send(Ok(()));
 
-    let outcome = encode_loop(&mut pipeline, stop);
+    let mut written = 0u64;
+    let outcome = encode_loop(&mut pipeline, stop, &mut written);
     let source_closed = pipeline.shared.closed.load(Ordering::SeqCst);
     let (width, height) = (pipeline.capture.width, pipeline.capture.height);
     let Pipeline {
@@ -221,8 +228,14 @@ fn record(
         excluded.restore();
     }
 
+    if outcome.is_err() && written == 0 {
+        // Nothing was recorded: don't leave an empty or broken file behind.
+        // With frames, the partial (fragmented) file is kept.
+        let _ = std::fs::remove_file(&config.output_path);
+    }
     let result = match (outcome, finished) {
-        (Ok(frames), Ok(())) => {
+        (Ok(()), Ok(())) => {
+            let frames = written;
             // The fragmented MP4 stays if remuxing fails: it plays too.
             if fragmented {
                 if let Err(e) = encoder::remux_to_mp4(&config.output_path) {
@@ -248,9 +261,9 @@ fn record(
     result
 }
 
-/// Writes frames (and audio) until `stop` or the source closes. Returns the
-/// number of video frames written.
-fn encode_loop(p: &mut Pipeline, stop: &AtomicBool) -> anyhow::Result<u64> {
+/// Writes frames (and audio) until `stop` or the source closes. `written`
+/// is the number of video frames in the file, also when this fails.
+fn encode_loop(p: &mut Pipeline, stop: &AtomicBool, written: &mut u64) -> anyhow::Result<()> {
     let start = host_time_now();
     // Wait for the first frame.
     let first = loop {
@@ -285,7 +298,6 @@ fn encode_loop(p: &mut Pipeline, stop: &AtomicBool) -> anyhow::Result<u64> {
     let fps = u64::from(p.fps);
     let frame_duration = 10_000_000 / fps as i64;
     let mut next: u64 = 0;
-    let mut written: u64 = 0;
     let mut audio_frames: u64 = 0;
     loop {
         let finishing = stop.load(Ordering::SeqCst) || p.shared.closed.load(Ordering::SeqCst);
@@ -295,28 +307,29 @@ fn encode_loop(p: &mut Pipeline, stop: &AtomicBool) -> anyhow::Result<u64> {
             std::thread::sleep(Duration::from_secs_f64((due - now).min(0.005)));
             continue;
         }
-        if finishing && written > 0 {
+        if finishing && *written > 0 {
             break;
         }
         // Fell behind (slow encoder): skip ticks rather than queue them.
         // The very first frame is always at 0.
-        let tick = if written == 0 {
+        let tick = if *written == 0 {
             0
         } else {
             next.max(((now - first) * fps as f64).floor().max(0.0) as u64)
         };
-        {
-            let latest = p
-                .shared
-                .latest
-                .lock()
-                .map_err(|_| err(ErrorCode::Failed, "frame state is poisoned"))?;
-            if let Some(frame) = latest.as_ref() {
-                p.encoder
-                    .write_video(frame, tick as i64 * frame_duration, frame_duration)
-                    .map_err(|e| err(ErrorCode::Failed, format!("writing video: {e}")))?;
-                written = tick + 1;
-            }
+        // Clone the pointer and release the lock before encoding, so the
+        // capture callback never waits on the encoder.
+        let latest = p
+            .shared
+            .latest
+            .lock()
+            .map_err(|_| err(ErrorCode::Failed, "frame state is poisoned"))?
+            .clone();
+        if let Some(frame) = latest {
+            p.encoder
+                .write_video(&frame, tick as i64 * frame_duration, frame_duration)
+                .map_err(|e| err(ErrorCode::Failed, format!("writing video: {e}")))?;
+            *written = tick + 1;
         }
         next = tick + 1;
         if let Some(audio) = &p.audio {
@@ -329,10 +342,10 @@ fn encode_loop(p: &mut Pipeline, stop: &AtomicBool) -> anyhow::Result<u64> {
     }
     // Audio up to the end of the last video frame.
     if let Some(audio) = &p.audio {
-        let end = written * u64::from(SAMPLE_RATE) / fps;
+        let end = *written * u64::from(SAMPLE_RATE) / fps;
         write_audio(p, audio, &mut audio_frames, end)?;
     }
-    Ok(written)
+    Ok(())
 }
 
 fn write_audio(p: &Pipeline, audio: &AudioInput, done: &mut u64, until: u64) -> anyhow::Result<()> {
