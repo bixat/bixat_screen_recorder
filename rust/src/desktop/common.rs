@@ -1,10 +1,10 @@
 //! Plain Rust shared by every backend: error codes, the capture-event sink,
 //! PCM mixing, bitrate/size rules and BGRA scaling.
 
-// Used by the Windows backend now and by Linux once it records.
+// Used by the Windows backend (Linux mixes with GStreamer's audiomixer).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) mod audio_mix;
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub(crate) mod bitrate;
 // Only Windows scales frames on the CPU.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]

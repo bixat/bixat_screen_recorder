@@ -1,27 +1,226 @@
-//! Linux backend (X11 / Wayland via GStreamer). Capture is not implemented
-//! yet: everything but the clock reports `unsupported:`.
+//! Linux backend: GStreamer, with `ximagesrc` on X11.
+//!
+//! `start_recording` builds the pipeline (pipeline.rs), plays it and waits
+//! for the first frame, then hands it to a thread that handles the bus
+//! until `stop_recording` (EOS) or a source failure. After EOS the
+//! fragmented MP4 is remuxed into a normal one.
+//!
+//! `exclude_this_app` is ignored on X11: ximagesrc reads the composed
+//! screen and can't leave windows out. The app hides its windows instead.
+//! Wayland (ScreenCast portal) is not wired up yet and reports
+//! `unsupported:`.
 
-use super::common::{err, ErrorCode};
+mod audio;
+mod encoders;
+mod pipeline;
+mod session;
+mod x11;
+
+use super::common::bitrate::{default_kbps, fit_resolution};
+use super::common::{emit_ended, err, ErrorCode};
 use crate::api::recorder::{AudioMode, DisplayInfo, RecordingConfig, RecordingResult};
+use gstreamer as gst;
+use pipeline::{EncodeSpec, Ending, Recorder};
+use session::SessionKind;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+struct Recording {
+    recorder: Arc<Recorder>,
+    thread: JoinHandle<anyhow::Result<RecordingResult>>,
+}
+
+static RECORDING: Mutex<Option<Recording>> = Mutex::new(None);
+
+fn x11_ready() -> bool {
+    session::kind() == SessionKind::X11 && pipeline::init().is_ok()
+}
 
 pub(crate) fn is_supported() -> bool {
-    false
+    x11_ready() && x11::screen().is_ok()
 }
 
 pub(crate) fn supported_audio() -> Vec<AudioMode> {
-    vec![AudioMode::None]
+    let mut modes = vec![AudioMode::None];
+    if pipeline::init().is_ok() && pipeline::available("pulsesrc") && audio::pulse_available() {
+        modes.extend([AudioMode::System, AudioMode::Mic, AudioMode::Both]);
+    }
+    modes
 }
 
 pub(crate) fn get_displays() -> Vec<DisplayInfo> {
-    Vec::new()
+    if !x11_ready() {
+        return Vec::new();
+    }
+    let Ok((monitors, _, _)) = x11::screen() else {
+        return Vec::new();
+    };
+    monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| DisplayInfo {
+            id: i as u32,
+            title: format!(
+                "Display {} ({}×{}){}",
+                i + 1,
+                m.width,
+                m.height,
+                if m.primary { ", primary" } else { "" }
+            ),
+        })
+        .collect()
 }
 
-pub(crate) fn start_recording(_config: RecordingConfig) -> anyhow::Result<()> {
-    Err(err(ErrorCode::Unsupported, "Linux screen capture is not implemented yet"))
+pub(crate) fn start_recording(config: RecordingConfig) -> anyhow::Result<()> {
+    let mut slot = RECORDING
+        .lock()
+        .map_err(|_| err(ErrorCode::Failed, "recorder state is poisoned"))?;
+    if let Some(current) = slot.as_ref() {
+        // A recording whose source failed and whose result was never
+        // collected does not block a new one.
+        if !current.thread.is_finished() {
+            return Err(err(
+                ErrorCode::AlreadyRecording,
+                "a recording is in progress",
+            ));
+        }
+        *slot = None;
+    }
+    match session::kind() {
+        SessionKind::X11 => {}
+        SessionKind::Wayland => {
+            return Err(err(
+                ErrorCode::Unsupported,
+                "Wayland screen capture is not available yet",
+            ))
+        }
+        SessionKind::Unknown => {
+            return Err(err(
+                ErrorCode::Unsupported,
+                "no X11 or Wayland session (DISPLAY / WAYLAND_DISPLAY unset)",
+            ))
+        }
+    }
+    pipeline::init()?;
+    if config.output_path.is_empty() {
+        return Err(err(ErrorCode::Failed, "output_path is empty"));
+    }
+    if config.fps == 0 || config.fps > 240 {
+        return Err(err(
+            ErrorCode::Failed,
+            format!("fps must be 1–240, got {}", config.fps),
+        ));
+    }
+    let (monitors, root_w, root_h) = x11::screen().map_err(|e| {
+        err(
+            ErrorCode::Unsupported,
+            format!("cannot open the X display: {e}"),
+        )
+    })?;
+    let display = config.display_id.unwrap_or(0) as usize;
+    let monitor = monitors
+        .get(display)
+        .ok_or_else(|| err(ErrorCode::Failed, format!("no display with id {display}")))?;
+    let encoder = pipeline::check_elements(&["ximagesrc"], config.audio)?;
+
+    let (startx, starty, endx, endy) = x11::crop(monitor, root_w, root_h);
+    let (crop_w, crop_h) = (endx - startx + 1, endy - starty + 1);
+    let (width, height) = fit_resolution(crop_w, crop_h, config.max_resolution);
+    let source = ximagesrc(&config, startx, starty, endx, endy)?;
+    let recorder = Arc::new(pipeline::build(
+        source,
+        &EncodeSpec {
+            path: config.output_path.clone(),
+            width,
+            height,
+            scale: (width, height) != (crop_w, crop_h),
+            fps: config.fps,
+            bitrate_kbps: config
+                .bitrate_kbps
+                .unwrap_or_else(|| default_kbps(width, height, config.fps)),
+            encoder,
+            audio: config.audio,
+        },
+    )?);
+    if let Err(e) = recorder.start() {
+        // Nothing was recorded: don't leave an empty file behind.
+        let _ = std::fs::remove_file(&config.output_path);
+        return Err(e);
+    }
+    let thread = std::thread::Builder::new()
+        .name("bixat-recorder".into())
+        .spawn({
+            let recorder = recorder.clone();
+            let path = config.output_path.clone();
+            move || finish(&recorder, path)
+        })
+        .map_err(|e| {
+            recorder.abort();
+            err(
+                ErrorCode::Failed,
+                format!("cannot start the recording thread: {e}"),
+            )
+        })?;
+    *slot = Some(Recording { recorder, thread });
+    Ok(())
 }
 
 pub(crate) fn stop_recording() -> anyhow::Result<RecordingResult> {
-    Err(err(ErrorCode::Unsupported, "Linux screen capture is not implemented yet"))
+    let recording = RECORDING
+        .lock()
+        .map_err(|_| err(ErrorCode::Failed, "recorder state is poisoned"))?
+        .take()
+        .ok_or_else(|| err(ErrorCode::NotRecording, "no recording in progress"))?;
+    recording.recorder.request_stop();
+    recording
+        .thread
+        .join()
+        .map_err(|_| err(ErrorCode::Failed, "the recording thread panicked"))?
+}
+
+fn ximagesrc(
+    config: &RecordingConfig,
+    startx: u32,
+    starty: u32,
+    endx: u32,
+    endy: u32,
+) -> anyhow::Result<gst::Element> {
+    let mut builder = gst::ElementFactory::make("ximagesrc")
+        .property("show-pointer", config.show_cursor)
+        // Full frames: damage tracking with a crop region is unreliable.
+        .property("use-damage", false)
+        .property("startx", startx)
+        .property("starty", starty)
+        .property("endx", endx)
+        .property("endy", endy);
+    if let Ok(display) = std::env::var("DISPLAY") {
+        builder = builder.property("display-name", display);
+    }
+    builder
+        .build()
+        .map_err(|e| err(ErrorCode::Failed, format!("ximagesrc: {e}")))
+}
+
+/// The recording thread: runs until stop or source loss, then finalizes.
+fn finish(recorder: &Recorder, path: String) -> anyhow::Result<RecordingResult> {
+    let ending = recorder.run()?;
+    // The fragmented MP4 stays if remuxing fails: it plays too.
+    if let Err(e) = pipeline::remux_to_mp4(&path) {
+        eprintln!("bixat_screen_recorder: {e}; kept the fragmented MP4");
+    }
+    let result = RecordingResult {
+        path,
+        duration_ms: recorder.duration_ms(),
+        width: recorder.width,
+        height: recorder.height,
+        has_audio: recorder.has_audio,
+        first_frame_host_time: recorder.first_frame_host_time(),
+    };
+    if let Ending::SourceLost(why) = ending {
+        eprintln!("bixat_screen_recorder: capture ended: {why}");
+        emit_ended("source_closed");
+    }
+    Ok(result)
 }
 
 /// `CLOCK_MONOTONIC` in seconds (GStreamer's system clock uses the same).

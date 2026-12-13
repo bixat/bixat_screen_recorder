@@ -110,3 +110,20 @@ either. clang rejects its `-fPIC` for MSVC targets.)
 `libmpv-dev`/`libasound2-dev` (media_kit / volume_controller: without ALSA,
 CMake stops with `Could NOT find ALSA`). The file header shows how to build
 it and how to run a build in it.
+
+### Linux recorder tests
+
+`tests/linux_smoke.rs` records on X11. `tool/linux-test-env.sh` starts Xvfb
+(with `-noreset`, otherwise Xvfb resets when its last client disconnects and
+the next connection fails) and a PulseAudio null sink. In the image, pass
+`--init` to `docker run`: otherwise xvfb-run is PID 1, adopts the
+daemonized PulseAudio and waits for it forever.
+
+```
+docker run --rm --init ... bixat-linux-dev bash -lc '... && cd /work/rust \
+  && ../tool/linux-test-env.sh cargo test -- --nocapture'
+```
+
+Xvfb has a single XRandR monitor and ignores `xrandr --setmonitor`, so
+`second_monitor_geometry_is_cropped` skips there; the monitor order and
+crop are unit-tested in `src/desktop/linux/x11.rs`.

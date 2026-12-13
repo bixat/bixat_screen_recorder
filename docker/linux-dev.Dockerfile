@@ -51,3 +51,8 @@ RUN git clone --depth 1 --branch ${FLUTTER_VERSION} \
     && flutter --version \
     && chmod -R a+rwX /opt/flutter
 
+
+# xrandr, for the second-monitor test (tests/linux_smoke.rs). A separate
+# layer so adding it doesn't rebuild the toolchains above.
+RUN apt-get update && apt-get install -y --no-install-recommends x11-xserver-utils \
+    && rm -rf /var/lib/apt/lists/*

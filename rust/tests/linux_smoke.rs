@@ -1,0 +1,332 @@
+//! Live recordings on Linux X11. Run them on a virtual screen with a
+//! PulseAudio null sink:
+//!
+//! ```text
+//! tool/linux-test-env.sh cargo test --test linux_smoke -- --nocapture
+//! ```
+//!
+//! Without an X server (or Pulse, for the audio test) they print why and
+//! return early instead of failing.
+#![cfg(target_os = "linux")]
+
+use bixat_screen_recorder::api::recorder::{
+    get_displays, host_time_now, is_supported, start_recording, stop_recording, supported_audio,
+    AudioMode, RecordingConfig, RecordingResult,
+};
+use gstreamer as gst;
+use gstreamer_pbutils as pbutils;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// The recorder is a process-wide singleton: one test at a time.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// Set in the child process of `missing_encoder_reports_encoder_missing`.
+const NO_H264_ENV: &str = "BIXAT_TEST_NO_H264";
+
+fn config(name: &str, audio: AudioMode) -> RecordingConfig {
+    let path: PathBuf =
+        std::env::temp_dir().join(format!("bixat_smoke_{name}_{}.mp4", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    RecordingConfig {
+        output_path: path.to_string_lossy().into_owned(),
+        fps: 30,
+        display_id: None,
+        show_cursor: true,
+        max_resolution: Some(720),
+        bitrate_kbps: None,
+        audio,
+        exclude_this_app: false,
+        cursor_log_path: None,
+    }
+}
+
+fn supported() -> bool {
+    if !is_supported() {
+        println!("SKIPPED: is_supported() is false (no X11 display or GStreamer)");
+        return false;
+    }
+    true
+}
+
+fn record_for(config: RecordingConfig, seconds: f64) -> Option<(RecordingResult, f64)> {
+    if !supported() {
+        return None;
+    }
+    let started_at = host_time_now();
+    start_recording(config).expect("start_recording");
+    std::thread::sleep(Duration::from_secs_f64(seconds));
+    Some((stop_recording().expect("stop_recording"), started_at))
+}
+
+struct Probe {
+    seconds: f64,
+    width: u32,
+    height: u32,
+    audio_streams: usize,
+}
+
+/// Reads the MP4 back with GStreamer's discoverer.
+fn probe(path: &str) -> Probe {
+    gst::init().unwrap();
+    let discoverer = pbutils::Discoverer::new(gst::ClockTime::from_seconds(15)).unwrap();
+    let uri = gst::glib::filename_to_uri(path, None).unwrap();
+    let info = discoverer.discover_uri(&uri).expect("discover the MP4");
+    let video = info.video_streams();
+    let video = video.first().expect("a video stream");
+    Probe {
+        seconds: info
+            .duration()
+            .map(|d| d.nseconds() as f64 / 1e9)
+            .unwrap_or(0.0),
+        width: video.width(),
+        height: video.height(),
+        audio_streams: info.audio_streams().len(),
+    }
+}
+
+/// Whether the file is a normal (not fragmented) MP4: no `moof` box at the
+/// top level.
+fn is_fragmented(path: &str) -> bool {
+    let data = std::fs::read(path).unwrap();
+    let mut at = 0usize;
+    while at + 8 <= data.len() {
+        let size = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+        if &data[at + 4..at + 8] == b"moof" {
+            return true;
+        }
+        if size < 8 {
+            break;
+        }
+        at += size;
+    }
+    false
+}
+
+#[test]
+fn records_two_seconds_x11() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((r, started_at)) = record_for(config("two", AudioMode::None), 2.0) else {
+        return;
+    };
+    let seconds = r.duration_ms as f64 / 1000.0;
+    assert!(
+        (1.8..=2.4).contains(&seconds),
+        "duration_ms = {}",
+        r.duration_ms
+    );
+    assert!(r.width > 0 && r.width % 2 == 0, "width = {}", r.width);
+    assert!(r.height > 0 && r.height % 2 == 0, "height = {}", r.height);
+    assert!(r.width.min(r.height) <= 720, "{}x{}", r.width, r.height);
+    assert!(!r.has_audio);
+    let first = r.first_frame_host_time.expect("first_frame_host_time");
+    assert!(
+        first >= started_at - 0.05 && first - started_at < 1.0,
+        "first frame {first}, start {started_at}"
+    );
+    let p = probe(&r.path);
+    assert!(
+        (1.6..=2.6).contains(&p.seconds),
+        "file duration {}",
+        p.seconds
+    );
+    assert_eq!((p.width, p.height), (r.width, r.height));
+    assert_eq!(p.audio_streams, 0);
+    assert!(!is_fragmented(&r.path), "the file is still fragmented");
+    assert!(!std::path::Path::new(&format!("{}.tmp", r.path)).exists());
+    let _ = std::fs::remove_file(&r.path);
+}
+
+#[test]
+fn file_is_fragmented_while_recording() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if !supported() {
+        return;
+    }
+    let c = config("fragmented", AudioMode::None);
+    let path = c.output_path.clone();
+    start_recording(c).expect("start_recording");
+    // One 1 s fragment plus the muxer's 1 s latency.
+    std::thread::sleep(Duration::from_millis(2500));
+    let fragmented = is_fragmented(&path);
+    let r = stop_recording().expect("stop_recording");
+    assert!(fragmented, "no moof in {path} while recording");
+    assert!(!is_fragmented(&r.path));
+    let _ = std::fs::remove_file(&r.path);
+}
+
+/// `(width, height)` from a display title "Display 2 (640×480)".
+fn title_size(title: &str) -> (u32, u32) {
+    let inner = title.split('(').nth(1).unwrap().split(')').next().unwrap();
+    let (w, h) = inner.split_once('×').unwrap();
+    (w.parse().unwrap(), h.parse().unwrap())
+}
+
+#[test]
+fn second_monitor_geometry_is_cropped() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if !supported() {
+        return;
+    }
+    let displays = get_displays();
+    if displays.len() < 2 {
+        // Xvfb has one RandR monitor, and `xrandr --setmonitor` doesn't add
+        // any there; the crop math is unit-tested in desktop/linux/x11.rs.
+        println!("SKIPPED: only {} XRandR monitor(s)", displays.len());
+        return;
+    }
+    let (w, h) = title_size(&displays[1].title);
+    let mut c = config("second", AudioMode::None);
+    c.display_id = Some(displays[1].id);
+    c.max_resolution = None;
+    let Some((r, _)) = record_for(c, 1.0) else {
+        return;
+    };
+    assert_eq!((r.width, r.height), (w & !1, h & !1));
+    let p = probe(&r.path);
+    assert_eq!((p.width, p.height), (w & !1, h & !1));
+    let _ = std::fs::remove_file(&r.path);
+}
+
+#[test]
+fn short_recording_under_one_second_is_valid() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((r, _)) = record_for(config("short", AudioMode::None), 0.3) else {
+        return;
+    };
+    assert!(r.duration_ms > 0);
+    let p = probe(&r.path);
+    assert!(p.seconds > 0.0, "file duration {}", p.seconds);
+    let _ = std::fs::remove_file(&r.path);
+}
+
+#[test]
+fn mic_with_silence_has_audio_track() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if !supported() {
+        return;
+    }
+    if !supported_audio().contains(&AudioMode::Mic) {
+        println!("SKIPPED: no PulseAudio server");
+        return;
+    }
+    let Some((r, _)) = record_for(config("mic", AudioMode::Mic), 1.5) else {
+        return;
+    };
+    assert!(r.has_audio);
+    let p = probe(&r.path);
+    assert_eq!(p.audio_streams, 1, "audio streams in {}", r.path);
+    // Audio from before the first frame is dropped: it doesn't lengthen
+    // the file.
+    assert!(
+        (1.2..=2.0).contains(&p.seconds),
+        "file duration {}",
+        p.seconds
+    );
+    let seconds = r.duration_ms as f64 / 1000.0;
+    assert!(
+        (p.seconds - seconds).abs() < 0.3,
+        "file {} vs {seconds}",
+        p.seconds
+    );
+    let _ = std::fs::remove_file(&r.path);
+}
+
+#[test]
+fn system_and_mic_mix_into_one_track() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if !supported() {
+        return;
+    }
+    if !supported_audio().contains(&AudioMode::Both) {
+        println!("SKIPPED: no PulseAudio server");
+        return;
+    }
+    let Some((r, _)) = record_for(config("both", AudioMode::Both), 1.0) else {
+        return;
+    };
+    assert!(r.has_audio);
+    assert_eq!(probe(&r.path).audio_streams, 1);
+    let _ = std::fs::remove_file(&r.path);
+}
+
+/// Runs in a child process (GStreamer's registry is per process): drops
+/// every H.264 encoder from the registry, then starts a recording.
+fn start_without_h264_encoders() {
+    gst::init().unwrap();
+    let registry = gst::Registry::get();
+    for name in ["vah264enc", "vaapih264enc", "x264enc", "openh264enc"] {
+        if let Some(feature) = registry.lookup_feature(name) {
+            registry.remove_feature(&feature);
+        }
+    }
+    let c = config("noenc", AudioMode::None);
+    let path = c.output_path.clone();
+    let e = start_recording(c).expect_err("start must fail without an encoder");
+    let message = e.to_string();
+    assert!(message.starts_with("encoder_missing:"), "{message}");
+    assert!(message.contains("gstreamer1.0-plugins-ugly"), "{message}");
+    assert!(!std::path::Path::new(&path).exists());
+    println!("CHILD OK: {message}");
+}
+
+#[test]
+fn missing_encoder_reports_encoder_missing() {
+    if std::env::var_os(NO_H264_ENV).is_some() {
+        start_without_h264_encoders();
+        return;
+    }
+    if !supported() {
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "missing_encoder_reports_encoder_missing",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(NO_H264_ENV, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("CHILD OK"),
+        "child failed:\n{stdout}\n{stderr}"
+    );
+}
+
+#[test]
+fn start_twice_is_already_recording() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if !supported() {
+        return;
+    }
+    start_recording(config("twice", AudioMode::None)).expect("first start");
+    let second = start_recording(config("twice2", AudioMode::None));
+    let r = stop_recording().expect("stop");
+    let e = second.expect_err("second start must fail");
+    assert!(e.to_string().starts_with("already_recording:"), "{e}");
+    let _ = std::fs::remove_file(r.path);
+}
+
+#[test]
+fn stop_when_idle_is_not_recording() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let e = stop_recording().expect_err("nothing is recording");
+    assert!(e.to_string().starts_with("not_recording:"), "{e}");
+}
+
+#[test]
+fn bad_display_id_fails() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if !supported() {
+        return;
+    }
+    let mut c = config("baddisplay", AudioMode::None);
+    c.display_id = Some(99);
+    let e = start_recording(c).expect_err("no display 99");
+    assert!(e.to_string().starts_with("failed:"), "{e}");
+}
