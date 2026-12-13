@@ -37,6 +37,7 @@ class RecordingOptions {
     this.displayId,
     this.outputPath,
     this.onlyThisApp = false,
+    this.excludeThisApp = false,
     this.onWebChunk,
     this.keepWebChunks = true,
     this.webChunkInterval = const Duration(seconds: 1),
@@ -82,6 +83,12 @@ class RecordingOptions {
   ///   app's audio output only. See the README for audio played through
   ///   voice-processing I/O (WebRTC/Agora calls).
   final bool onlyThisApp;
+
+  /// **macOS only** (ignored elsewhere): excludes this app's windows and
+  /// audio from the capture, e.g. a countdown or stop-control overlay.
+  /// Ignored when [onlyThisApp] is true. If this app has no window yet, the
+  /// whole display is captured as usual.
+  final bool excludeThisApp;
 
   /// **Web only** (ignored elsewhere): receives the recording in pieces
   /// while it records, e.g. to upload it as it goes.
@@ -129,6 +136,7 @@ class RecordingOptions {
         'audio': audio.name,
         'outputPath': outputPath,
         'onlyThisApp': onlyThisApp,
+        'excludeThisApp': excludeThisApp,
       };
 }
 
@@ -143,6 +151,7 @@ class RecordedVideo {
     this.width,
     this.height,
     this.hasAudio = false,
+    this.firstFrameHostTime,
   });
 
   /// File path on desktop and mobile. `null` on web.
@@ -166,6 +175,13 @@ class RecordedVideo {
   /// Whether the file contains an audio track. Can be false even when audio
   /// was requested, e.g. on web when the user didn't tick "share audio".
   final bool hasAudio;
+
+  /// **macOS only** (`null` elsewhere): when the video's first frame was
+  /// captured, in seconds on the host clock (`mach_absolute_time`, the same
+  /// clock as `CACurrentMediaTime()` and `ProcessInfo.systemUptime`).
+  /// Video time 0 is this moment, so subtracting it lines up events you
+  /// timestamped on that clock (cursor, clicks, keys) with the video.
+  final double? firstFrameHostTime;
 
   /// Suggested file extension (`mp4` or `webm`).
   String get extension => mimeType.contains('webm') ? 'webm' : 'mp4';

@@ -17,6 +17,8 @@ struct MacRecordingOptions {
     var systemAudio = false
     /// Only this process's windows and audio.
     var onlyThisApp = false
+    /// Everything except this process's windows and audio.
+    var excludeThisApp = false
 
     /// Mic and system audio arrive as separate streams and get mixed after recording.
     var needsMix: Bool { microphone && systemAudio }
@@ -34,6 +36,7 @@ struct MacRecordingOptions {
         microphone = audio == "microphone" || audio == "both"
         systemAudio = audio == "system" || audio == "both"
         onlyThisApp = args["onlyThisApp"] as? Bool ?? false
+        excludeThisApp = args["excludeThisApp"] as? Bool ?? false
     }
 }
 
@@ -232,6 +235,29 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             }
 
             var filter = SCContentFilter(display: display, excludingWindows: [])
+            if !options.onlyThisApp, options.excludeThisApp {
+                let pid = ProcessInfo.processInfo.processIdentifier
+                if let me = content.applications.first(where: { $0.processID == pid }) {
+                    filter = SCContentFilter(
+                        display: display, excludingApplications: [me], exceptingWindows: [])
+                } else if attempt < 4 {
+                    // A window that was just shown can take a moment to be
+                    // listed as shareable; don't silently record it.
+                    return DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        self.begin(options, attempt: attempt + 1, done)
+                    }
+                } else {
+                    let mine = content.windows.filter {
+                        $0.owningApplication?.processID == pid && $0.isOnScreen
+                    }
+                    if mine.isEmpty {
+                        NSLog("bixat_screen_recorder: excludeThisApp found no shareable "
+                            + "windows of this app; recording the whole display")
+                    } else {
+                        filter = SCContentFilter(display: display, excludingWindows: mine)
+                    }
+                }
+            }
             if options.onlyThisApp {
                 switch Self.appFilter(content: content, preferred: display) {
                 case .failure(let e):
@@ -502,6 +528,12 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
         needsMix = false
     }
 
+    /// Error-message suffix naming the partial recording that was kept.
+    static func keptNote(_ url: URL) -> String {
+        FileManager.default.fileExists(atPath: url.path)
+            ? " (partial recording kept at \(url.path))" : ""
+    }
+
     private func finish(
         end: CMTime, _ respond: @escaping (Result<[String: Any], RecorderError>) -> Void
     ) {
@@ -510,9 +542,11 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             return respond(.failure(.failed("No frames were captured")))
         }
         guard writer.status == .writing else {
+            // Keep the file: the fragments written before the failure still
+            // play, and the caller may be able to salvage them.
             let message = "Writer failed: " + RecorderError.describe(writer.error)
+                + Self.keptNote(writeURL)
             reset()
-            try? FileManager.default.removeItem(at: writeURL)
             return respond(.failure(.failed(message)))
         }
 
@@ -532,15 +566,19 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             "width": Int(size.width),
             "height": Int(size.height),
             "hasAudio": audioSamples > 0,
+            // Host clock (same as CACurrentMediaTime): video t = 0.
+            "firstFrameHostTime": CMTimeGetSeconds(firstTime),
         ]
         let needsMix = self.needsMix
         reset()
 
         writer.finishWriting {
             guard writer.status == .completed else {
-                try? FileManager.default.removeItem(at: writeURL)
+                // Keep the fragmented movie: everything up to the last
+                // fragment still plays and can be salvaged.
                 return respond(.failure(.failed(
-                    "Failed to finalize video: " + RecorderError.describe(writer.error))))
+                    "Failed to finalize video: " + RecorderError.describe(writer.error)
+                        + Self.keptNote(writeURL))))
             }
             AudioMixer.finalizeRecording(at: writeURL, mixAudio: needsMix) { error in
                 if let error = error {

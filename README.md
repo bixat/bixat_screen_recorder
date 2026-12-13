@@ -57,6 +57,7 @@ closed the system picker), or `failed`.
 | `audio`         | `none`  | `none` / `microphone` / `system` / `both`. See [Audio](#audio). |
 | `displayId`     | main    | Desktop only. Use `BixatScreenRecorder.getDisplays()`. |
 | `outputPath`    | temp    | Not used on web. |
+| `excludeThisApp` | false | **macOS only.** Exclude this app's windows (e.g. a countdown or stop overlay) from the recording. With ScreenCaptureKit on macOS 13+ this also excludes this app's audio. Ignored when `onlyThisApp` is true. |
 | `onlyThisApp`   | false   | **macOS only.** Record only this app's windows and sound. See [Recording only your app (macOS)](#recording-only-your-app-macos). |
 | `onWebChunk`    | null    | **Web only.** Receives the recording in pieces while it records. See [Streaming the recording (web)](#streaming-the-recording-web). |
 | `keepWebChunks` | true    | **Web only.** `false` keeps nothing in the tab; `stop()` then returns no `bytes`/`url`. |
@@ -172,6 +173,9 @@ user's click. `stop()` returns `video.url` (a `blob:` URL) and `video.bytes`. Ca
   front. This is a fast copy without re-encoding, but it reads and writes
   the whole file once, so `stop()` on a long recording takes a few seconds
   and briefly needs twice the disk space.
+  If the writer fails or the file can't be finalized, `stop()` throws
+  `failed` but leaves the partial recording at `outputPath`; the error
+  message names it.
 * The recording can't be started while the screen is locked or asleep:
   macOS then lists no displays.
 
@@ -263,6 +267,12 @@ BixatScreenRecorder.attachWebAudio(out.stream);
 `RecordedVideo.hasAudio` reports whether audio was actually captured. On
 web the user can leave "share audio" unticked, so check it rather than
 assuming.
+
+On macOS, `RecordedVideo.firstFrameHostTime` is when the first frame was
+captured, in seconds on the host clock (`CACurrentMediaTime()` in Swift).
+Video time 0 is that moment. If you log your own events (cursor moves,
+clicks, key presses) with that clock, subtract it to get their video time.
+It is `null` on other platforms.
 
 ## Apps using this package
 
