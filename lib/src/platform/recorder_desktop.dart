@@ -1,96 +1,181 @@
+import 'dart:async';
 import 'dart:io';
+
+import 'package:flutter_rust_bridge/flutter_rust_bridge.dart';
 
 import '../models.dart';
 import '../rust/api/recorder.dart' as rust;
 import '../rust/frb_generated.dart';
 import 'recorder_platform.dart';
 
-/// Windows / Linux: capture + H.264/MP4 encoding happen in Rust.
-class DesktopRecorder extends RecorderPlatform {
+/// The Rust functions [DesktopRecorder] calls. Tests pass a fake; the app
+/// uses [FrbDesktopRustApi].
+abstract class DesktopRustApi {
+  Future<void> init();
+  Future<bool> isSupported();
+  Future<List<rust.AudioMode>> supportedAudio();
+  Future<List<rust.DisplayInfo>> getDisplays();
+  Future<void> startRecording(rust.RecordingConfig config);
+  Future<rust.RecordingResult> stopRecording();
+  Stream<rust.CaptureEvent> captureEvents();
+}
+
+/// [DesktopRustApi] backed by the generated flutter_rust_bridge bindings.
+class FrbDesktopRustApi implements DesktopRustApi {
   static Future<void>? _init;
 
-  Future<void> _ensureInit() => _init ??= RustLib.init();
+  @override
+  Future<void> init() => _init ??= RustLib.init();
+
+  @override
+  Future<bool> isSupported() => rust.isSupported();
+
+  @override
+  Future<List<rust.AudioMode>> supportedAudio() => rust.supportedAudio();
+
+  @override
+  Future<List<rust.DisplayInfo>> getDisplays() => rust.getDisplays();
+
+  @override
+  Future<void> startRecording(rust.RecordingConfig config) =>
+      rust.startRecording(config: config);
+
+  @override
+  Future<rust.RecordingResult> stopRecording() => rust.stopRecording();
+
+  @override
+  Stream<rust.CaptureEvent> captureEvents() => rust.captureEvents();
+}
+
+/// Windows / Linux: capture and encoding happen in Rust.
+class DesktopRecorder extends RecorderPlatform {
+  DesktopRecorder({DesktopRustApi? api}) : _api = api ?? FrbDesktopRustApi();
+
+  final DesktopRustApi _api;
+
+  late final Stream<String> _captureEnded = _listenCaptureEnded();
+
+  /// Error codes Rust puts before the first `:` of an error message.
+  static const _codes = {
+    'unsupported',
+    'encoder_missing',
+    'already_recording',
+    'cancelled',
+    'failed',
+  };
+
+  Stream<String> _listenCaptureEnded() {
+    final controller = StreamController<String>.broadcast();
+    () async {
+      await _api.init();
+      await for (final event in _api.captureEvents()) {
+        switch (event) {
+          case rust.CaptureEvent_Ended(:final reason):
+            controller.add(reason);
+        }
+      }
+    }()
+        .catchError((Object e, StackTrace s) => controller.addError(e, s));
+    return controller.stream;
+  }
+
+  @override
+  Stream<String> get onCaptureEnded => _captureEnded;
 
   @override
   Future<bool> isSupported() async {
-    await _ensureInit();
-    return rust.isSupported();
+    await _api.init();
+    return _api.isSupported();
   }
 
+  /// Neither Windows nor Linux asks for a screen-recording permission up
+  /// front (Wayland's portal asks on every start).
   @override
-  Future<bool> hasPermission() async {
-    await _ensureInit();
-    return rust.hasPermission();
-  }
+  Future<bool> hasPermission() async => true;
 
   @override
-  Future<bool> requestPermission() async {
-    await _ensureInit();
-    return rust.requestPermission();
-  }
+  Future<bool> requestPermission() async => true;
 
   @override
   Future<List<RecorderDisplay>> getDisplays() async {
-    await _ensureInit();
-    final displays = await rust.getDisplays();
+    await _api.init();
     return [
-      for (final d in displays) RecorderDisplay(id: d.id, title: d.title),
+      for (final d in await _api.getDisplays())
+        RecorderDisplay(id: d.id, title: d.title),
     ];
   }
 
-  /// Desktop audio is not implemented yet.
   @override
-  Future<Set<AudioSource>> supportedAudioSources() async => {AudioSource.none};
+  Future<Set<AudioSource>> supportedAudioSources() async {
+    await _api.init();
+    return {for (final m in await _api.supportedAudio()) _fromMode(m)};
+  }
 
   @override
   Future<void> start(RecordingOptions options) async {
-    await _ensureInit();
-    if (await rust.isRecording()) {
-      throw ScreenRecorderException(
-          'already_recording', 'A recording is already in progress');
-    }
-    if (!await rust.hasPermission() && !await rust.requestPermission()) {
-      throw ScreenRecorderException(
-        'permission_denied',
-        'Screen recording permission was not granted.',
-      );
-    }
+    await _api.init();
     final path = options.outputPath ??
         '${Directory.systemTemp.path}${Platform.pathSeparator}'
             'bixat_recording_${DateTime.now().millisecondsSinceEpoch}.mp4';
-    try {
-      await rust.startRecording(
-        config: rust.RecordingConfig(
+    await _guard(() => _api.startRecording(rust.RecordingConfig(
           outputPath: path,
           fps: options.fps,
           displayId: options.displayId,
           showCursor: options.showCursor,
           maxResolution: options.maxResolution,
           bitrateKbps: options.bitrateKbps,
-        ),
-      );
-    } catch (e) {
-      throw ScreenRecorderException('failed', e.toString());
-    }
+          audio: _toMode(options.audio),
+          excludeThisApp: options.excludeThisApp,
+          cursorLogPath: options.cursorLogPath,
+        )));
   }
 
   @override
   Future<RecordedVideo> stop() async {
-    await _ensureInit();
-    if (!await rust.isRecording()) {
-      throw ScreenRecorderException('not_recording', 'No recording in progress');
-    }
+    await _api.init();
+    final r = await _guard(_api.stopRecording);
+    return RecordedVideo(
+      path: r.path,
+      mimeType: 'video/mp4',
+      duration: Duration(milliseconds: r.durationMs.toInt()),
+      width: r.width,
+      height: r.height,
+      hasAudio: r.hasAudio,
+      firstFrameHostTime: r.firstFrameHostTime,
+    );
+  }
+
+  /// Turns a Rust `"<code>: <message>"` error into a [ScreenRecorderException].
+  Future<T> _guard<T>(Future<T> Function() call) async {
     try {
-      final r = await rust.stopRecording();
-      return RecordedVideo(
-        path: r.path,
-        mimeType: 'video/mp4',
-        duration: Duration(milliseconds: r.durationMs.toInt()),
-        width: r.width,
-        height: r.height,
-      );
-    } catch (e) {
-      throw ScreenRecorderException('failed', e.toString());
+      return await call();
+    } on AnyhowException catch (e) {
+      throw _exception(e.message);
     }
   }
+
+  static ScreenRecorderException _exception(String text) {
+    final colon = text.indexOf(':');
+    if (colon > 0) {
+      final code = text.substring(0, colon);
+      if (_codes.contains(code)) {
+        return ScreenRecorderException(code, text.substring(colon + 1).trim());
+      }
+    }
+    return ScreenRecorderException('failed', text);
+  }
+
+  static rust.AudioMode _toMode(AudioSource s) => switch (s) {
+        AudioSource.none => rust.AudioMode.none,
+        AudioSource.microphone => rust.AudioMode.mic,
+        AudioSource.system => rust.AudioMode.system,
+        AudioSource.both => rust.AudioMode.both,
+      };
+
+  static AudioSource _fromMode(rust.AudioMode m) => switch (m) {
+        rust.AudioMode.none => AudioSource.none,
+        rust.AudioMode.mic => AudioSource.microphone,
+        rust.AudioMode.system => AudioSource.system,
+        rust.AudioMode.both => AudioSource.both,
+      };
 }

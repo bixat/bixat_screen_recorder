@@ -43,6 +43,7 @@ class RecordingOptions {
     this.webChunkInterval = const Duration(seconds: 1),
     this.webDisplayAudio = true,
     this.onWebEnded,
+    this.cursorLogPath,
   });
 
   /// Target frame rate. Desktop only emits frames when the screen changes.
@@ -127,6 +128,12 @@ class RecordingOptions {
   /// app stops the recording.
   final void Function()? onWebEnded;
 
+  /// **Linux Wayland only** (ignored elsewhere): where to write the cursor
+  /// samples as NDJSON. On Wayland the cursor is never drawn into the video;
+  /// its position and shape arrive as metadata with each frame instead. See
+  /// the README for the file format.
+  final String? cursorLogPath;
+
   Map<String, Object?> toMap() => {
         'fps': fps,
         'maxResolution': maxResolution,
@@ -206,7 +213,8 @@ class ScreenRecorderException implements Exception {
   ScreenRecorderException(this.code, this.message);
 
   /// One of: `unsupported`, `permission_denied`, `already_recording`,
-  /// `not_recording`, `cancelled`, `failed`.
+  /// `not_recording`, `cancelled`, `encoder_missing` (Linux: a GStreamer
+  /// plugin is not installed; the message names the package), `failed`.
   final String code;
   final String message;
 

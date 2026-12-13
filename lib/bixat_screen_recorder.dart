@@ -37,6 +37,12 @@ class BixatScreenRecorder {
 
   static Future<bool> isSupported() => _platform.isSupported();
 
+  /// **Windows / Linux**: emits a reason when the OS ends the capture by
+  /// itself (Wayland's "Stop sharing", a display unplugged). The recording
+  /// has already been finalized; call [stop] as usual to get it. Never emits
+  /// on other platforms.
+  static Stream<String> get onCaptureEnded => _platform.onCaptureEnded;
+
   static Future<bool> hasPermission() => _platform.hasPermission();
 
   /// Desktop: OS screen-recording permission (macOS needs an app restart

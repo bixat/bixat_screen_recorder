@@ -10,13 +10,10 @@ crate-type = ["cdylib", "staticlib"]
 flutter_rust_bridge = "=2.12.0"
 anyhow = "1"
 
-# Screen capture + encoding only exist on desktop. Android, iOS and web use
-# native platform APIs instead (see android/, ios/ and lib/src/web/).
-[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
-scap = "0.0.8"
-openh264 = "0.9"
-mp4 = "0.14"
-bytes = "1"
+# The recorder backends only exist on Windows and Linux. macOS, iOS and
+# Android record through the method channel; web uses MediaRecorder.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.61", features = ["Win32_System_Performance"] }
 
-[build-dependencies]
-cc = "1.0"
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
