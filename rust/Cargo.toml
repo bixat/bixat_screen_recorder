@@ -57,7 +57,7 @@ gstreamer-app = "0.24"
 x11rb = { version = "0.13", features = ["randr", "xinput", "xfixes"] }
 # Wayland: the ScreenCast portal (D-Bus) hands out a PipeWire stream, read
 # through libpipewire loaded at run time (pw_stream.rs, not the pipewire
-# crate: see docs/build-notes.md).
+# crate: see doc/build-notes.md).
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 futures-util = { version = "0.3", default-features = false }

@@ -20,6 +20,21 @@ gets the file path back. On Windows and Linux that native code is a Rust
 crate built by cargokit during `flutter build`, so a Rust toolchain
 (`rustup`) is needed there. Linux is officially **Ubuntu 22.04+ / Debian 12+**.
 
+## Install
+
+```sh
+flutter pub add bixat_screen_recorder
+```
+
+or in `pubspec.yaml`:
+
+```yaml
+dependencies:
+  bixat_screen_recorder: ^0.4.0
+```
+
+Then follow [Platform setup](#platform-setup) for each platform you ship.
+
 ## Usage
 
 ```dart
@@ -173,9 +188,16 @@ sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
   gstreamer1.0-pipewire gstreamer1.0-pulseaudio gstreamer1.0-x
 ```
 
-`libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpipewire-0.3-dev
-libdbus-1-dev libx11-dev libxrandr-dev libxi-dev libxfixes-dev libclang-dev`
-and a Rust toolchain are needed to build the app. Audio works with PulseAudio
+To build the app you also need a Rust toolchain and:
+
+```sh
+sudo apt install libunwind-dev   # first, on images that ship libunwind-14-dev
+sudo apt install pkg-config clang libclang-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev \
+  libx11-dev libxrandr-dev libxi-dev libxfixes-dev libxext-dev
+```
+ Audio works with PulseAudio
 or PipeWire (through its Pulse server). A missing plugin fails `start()` with
 `encoder_missing` and the package name in the message.
 
@@ -352,6 +374,7 @@ It is `null` on mobile and web.
 | App | What it records |
 |-----|-----------------|
 | [Almoltaca](https://almoltaca.com) | Events in a virtual space: records what the meeting host sees and hears. |
+| [Bixat Studio](https://bixat.dev/products/bixat-studio) | Polished screen recordings with automatic zooms on clicks, a smooth drawn cursor and fast MP4 export (uses `cursorTrackPath` and `excludeThisApp`). |
 
 Using `bixat_screen_recorder` in your app? Open a pull request to add it here.
 

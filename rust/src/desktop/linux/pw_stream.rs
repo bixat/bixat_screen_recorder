@@ -4,7 +4,7 @@
 //! libpipewire-0.3 is opened at run time (`dlopen`) and used through a few
 //! hand-written declarations instead of the `pipewire` crate: that crate's
 //! bindgen-generated `libspa` matches only some PipeWire versions and does
-//! not build against Ubuntu 22.04's 0.3.48 (see docs/build-notes.md). The
+//! not build against Ubuntu 22.04's 0.3.48 (see doc/build-notes.md). The
 //! structs used here are PipeWire's stable C ABI. Without libpipewire the
 //! X11 backend keeps working; only Wayland capture reports `unsupported:`.
 
