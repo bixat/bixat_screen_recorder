@@ -134,26 +134,19 @@ struct Handler {
 }
 
 impl Handler {
-    /// Copies `frame` into [`Shared::latest`] for the pusher.
+    /// Copies `frame` into [`Shared::latest`] for the pusher, replacing
+    /// the one there: the newest frame always wins (the pusher limits the
+    /// rate), so the last frame of a burst is the one that stays.
     fn keep_frame(&self, frame: &Frame<'_>, host_ns: i64) {
-        let Ok(mut latest) = self.shared.latest.lock() else {
-            return;
-        };
-        // Copy no more than `fps` frames per second (a little slack for
-        // jitter); the pusher sends no more anyway.
-        let interval = (self.shared.interval_ns() * 9 / 10) as i64;
-        if latest
-            .as_ref()
-            .is_some_and(|l| host_ns < l.host_ns + interval)
-        {
-            return;
-        }
         let info = frame.info;
         let row = info.width as usize * 4;
         let mut data = Vec::with_capacity(row * info.height as usize);
         for y in 0..info.height as usize {
             data.extend_from_slice(&frame.data[y * frame.stride..][..row]);
         }
+        let Ok(mut latest) = self.shared.latest.lock() else {
+            return;
+        };
         let seq = latest.as_ref().map_or(0, |l| l.seq) + 1;
         *latest = Some(Latest {
             buffer: gst::Buffer::from_mut_slice(data),
@@ -673,6 +666,53 @@ mod tests {
         assert!(
             (file - expected).abs() <= tolerance,
             "file {file:.1} ms, recorded for {expected:.1} ms"
+        );
+    }
+
+    /// The grey level (R of RGBx) at the centre of the video's last frame.
+    fn last_frame_grey(path: &str) -> u8 {
+        let pipeline = gst::parse::launch(&format!(
+            "filesrc location={path} ! decodebin ! videoconvert \
+             ! video/x-raw,format=RGBx ! appsink name=sink sync=false"
+        ))
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+        let sink = pipeline
+            .by_name("sink")
+            .unwrap()
+            .downcast::<gst_app::AppSink>()
+            .unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let mut last = None;
+        while let Ok(sample) = sink.pull_sample() {
+            last = Some(sample);
+        }
+        pipeline.set_state(gst::State::Null).unwrap();
+        let sample = last.expect("decoded frames");
+        let buffer = sample.buffer().unwrap().map_readable().unwrap();
+        let centre = ((HEIGHT / 2 * WIDTH + WIDTH / 2) * 4) as usize;
+        buffer[centre]
+    }
+
+    #[test]
+    fn the_last_frame_of_a_burst_is_the_one_repeated() {
+        let Some((config, recorder, capture, source)) = record_test_source("burst", true) else {
+            return;
+        };
+        std::thread::sleep(Duration::from_millis(1000));
+        // Three frames well within one interval (33 ms), then idle.
+        source.send_burst(&[0x20, 0x60, 0xe0]);
+        std::thread::sleep(Duration::from_millis(1500));
+        recorder.request_stop();
+        recorder.run().unwrap();
+        capture.close();
+        pipeline::remux_to_mp4(&config.output_path).unwrap();
+        let grey = last_frame_grey(&config.output_path);
+        // H.264 is lossy; the burst's greys are far apart.
+        assert!(
+            grey.abs_diff(0xe0) <= 12,
+            "last frame grey {grey:#x}, want 0xe0"
         );
     }
 

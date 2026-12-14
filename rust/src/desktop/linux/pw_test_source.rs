@@ -1,5 +1,5 @@
 //! A PipeWire video source for tests (a child of pw_stream.rs): 320×240
-//! BGRx frames of 0x80 bytes with a header (CLOCK_MONOTONIC pts) and a
+//! BGRx frames of 0x80 bytes (damage-only frames: any grey level) with a header (CLOCK_MONOTONIC pts) and a
 //! cursor meta whose x moves one pixel per frame (`x = 10 + n % 100`,
 //! `y = 120`, a 4×4 opaque black RGBA bitmap, hotspot (1, 1)). Like a
 //! compositor's screen cast it drives the graph: at 30 frames per second
@@ -8,8 +8,9 @@
 //! per [`TestSource::send_frame`]), like mutter and KWin.
 
 use super::*;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 pub(crate) const WIDTH: u32 = 320;
@@ -41,10 +42,10 @@ unsafe impl Send for Ptrs {}
 struct Controls {
     stop: AtomicBool,
     streaming: AtomicBool,
-    /// Damage-only mode: frames still to send. A frame counts as sent once
-    /// a buffer carried it (right after the link comes up, PipeWire may
-    /// have none to give yet).
-    pending: AtomicU32,
+    /// Damage-only mode: the grey levels of the frames still to send. A
+    /// frame counts as sent once a buffer carried it (right after the link
+    /// comes up, PipeWire may have none to give yet).
+    pending: Mutex<VecDeque<u8>>,
     continuous: bool,
 }
 
@@ -109,15 +110,16 @@ unsafe fn write<T>(base: *mut u8, at: usize, value: T) {
 unsafe extern "C" fn source_process(data: *mut c_void) {
     let source = unsafe { &mut *data.cast::<Source>() };
     if source.controls.continuous {
-        unsafe { send(source) };
+        unsafe { send(source, 0x80) };
     }
 }
 
-/// Fills and queues one buffer; false when PipeWire has none free.
+/// Fills and queues one buffer of `grey` bytes; false when PipeWire has
+/// none free.
 ///
 /// # Safety
 /// On the loop thread or with the loop locked.
-unsafe fn send(source: &mut Source) -> bool {
+unsafe fn send(source: &mut Source, grey: u8) -> bool {
     let buffer = unsafe { (source.lib.stream_dequeue_buffer)(source.stream) };
     if buffer.is_null() {
         return false;
@@ -127,7 +129,7 @@ unsafe fn send(source: &mut Source) -> bool {
         let d = &*spa.datas;
         let size = WIDTH * HEIGHT * 4;
         if !d.data.is_null() && d.maxsize >= size {
-            ptr::write_bytes(d.data.cast::<u8>(), 0x80, size as usize);
+            ptr::write_bytes(d.data.cast::<u8>(), grey, size as usize);
             *d.chunk = SpaChunk {
                 offset: 0,
                 size,
@@ -199,15 +201,27 @@ impl TestSource {
         Self::start_with(remote, false)
     }
 
-    /// Damage-only mode: send one more frame.
+    /// Damage-only mode: send one more (0x80 grey) frame.
     pub(crate) fn send_frame(&self) {
-        self.controls.pending.fetch_add(1, Ordering::SeqCst);
+        self.send_burst(&[0x80]);
+    }
+
+    /// Damage-only mode: send frames of these grey levels back to back,
+    /// a few ms apart (much less than a frame interval).
+    pub(crate) fn send_burst(&self, greys: &[u8]) {
+        if let Ok(mut pending) = self.controls.pending.lock() {
+            pending.extend(greys);
+        }
     }
 
     fn start_with(remote: OwnedFd, continuous: bool) -> TestSource {
         let lib = lib().unwrap();
         let controls = Arc::new(Controls {
-            pending: AtomicU32::new(u32::from(!continuous)),
+            pending: Mutex::new(if continuous {
+                VecDeque::new()
+            } else {
+                VecDeque::from([0x80])
+            }),
             continuous,
             ..Controls::default()
         });
@@ -258,20 +272,39 @@ impl TestSource {
                     let ptrs = ptrs;
                     while !controls.stop.load(Ordering::SeqCst) {
                         std::thread::sleep(std::time::Duration::from_millis(33));
-                        (lib.thread_loop_lock)(ptrs.0);
                         if continuous {
                             // The graph's process callback makes the frame.
+                            (lib.thread_loop_lock)(ptrs.0);
                             trigger(ptrs.1);
-                        } else if controls.streaming.load(Ordering::SeqCst)
-                            && controls.pending.load(Ordering::SeqCst) > 0
-                            && send(&mut *ptrs.2)
-                        {
-                            // Like mutter on damage: queue the frame, then
-                            // run the graph to deliver it.
-                            controls.pending.fetch_sub(1, Ordering::SeqCst);
-                            trigger(ptrs.1);
+                            (lib.thread_loop_unlock)(ptrs.0);
+                            continue;
                         }
-                        (lib.thread_loop_unlock)(ptrs.0);
+                        // Like mutter on damage: queue the frame, then run
+                        // the graph to deliver it. Pending frames go out
+                        // 3 ms apart.
+                        while controls.streaming.load(Ordering::SeqCst) {
+                            let Some(grey) = controls
+                                .pending
+                                .lock()
+                                .ok()
+                                .and_then(|p| p.front().copied())
+                            else {
+                                break;
+                            };
+                            (lib.thread_loop_lock)(ptrs.0);
+                            let sent = send(&mut *ptrs.2, grey);
+                            if sent {
+                                trigger(ptrs.1);
+                            }
+                            (lib.thread_loop_unlock)(ptrs.0);
+                            if !sent {
+                                break;
+                            }
+                            if let Ok(mut pending) = controls.pending.lock() {
+                                pending.pop_front();
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(3));
+                        }
                     }
                 }
             });
