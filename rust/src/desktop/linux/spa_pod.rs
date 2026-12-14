@@ -133,7 +133,7 @@ impl Builder {
     }
 
     fn pad(&mut self) {
-        while self.bytes.len() % 8 != 0 {
+        while !self.bytes.len().is_multiple_of(8) {
             self.bytes.push(0);
         }
     }

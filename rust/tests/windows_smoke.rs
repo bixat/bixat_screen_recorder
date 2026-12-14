@@ -260,3 +260,82 @@ fn click_is_logged() {
     let _ = std::fs::remove_file(&r.path);
     let _ = std::fs::remove_file(&track);
 }
+
+#[test]
+fn own_window_clicks_are_skipped_with_exclude_this_app() {
+    use windows::core::w;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+        MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    };
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // A window of this process at (50, 50)–(250, 250) of the primary monitor.
+    // SAFETY: a plain STATIC popup owned by this thread, destroyed below.
+    let window = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("bixat test"),
+            WS_POPUP | WS_VISIBLE,
+            50,
+            50,
+            200,
+            200,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .expect("create the test window");
+    // SAFETY: no arguments.
+    let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    // Absolute input is 0–65535 over the primary monitor.
+    let abs = |x: i32, y: i32| (x * 65536 / sw, y * 65536 / sh);
+
+    let mut cfg = config("own_clicks", AudioMode::None);
+    let track = format!("{}.cursor.ndjson", cfg.output_path);
+    cfg.cursor_track_path = Some(track.clone());
+    cfg.exclude_this_app = true;
+    let started = try_start(cfg);
+    if started {
+        let (x, y) = abs(150, 150); // on the test window: skipped
+        send_mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, x, y);
+        std::thread::sleep(Duration::from_millis(200));
+        send_mouse(MOUSEEVENTF_LEFTDOWN, 0, 0);
+        send_mouse(MOUSEEVENTF_LEFTUP, 0, 0);
+        std::thread::sleep(Duration::from_millis(200));
+        let (x, y) = abs(sw * 3 / 4, sh * 3 / 4); // elsewhere: logged
+        send_mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, x, y);
+        std::thread::sleep(Duration::from_millis(200));
+        send_mouse(MOUSEEVENTF_MIDDLEDOWN, 0, 0);
+        send_mouse(MOUSEEVENTF_MIDDLEUP, 0, 0);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let stopped = started.then(stop_recording);
+    // SAFETY: the window created above, on this thread.
+    let _ = unsafe { DestroyWindow(window) };
+    let r = match stopped {
+        None => return,
+        Some(Ok(r)) => r,
+        Some(Err(e)) if e.to_string().contains("no frames") => {
+            println!("SKIPPED: the capture delivered no frames: {e}");
+            return;
+        }
+        Some(Err(e)) => panic!("stop_recording failed: {e}"),
+    };
+    let text = std::fs::read_to_string(&track).expect("cursor track");
+    let clicks: Vec<&str> = text.lines().filter(|l| l.contains("\"b\":")).collect();
+    assert_eq!(
+        clicks.len(),
+        1,
+        "only the click outside the window:\n{text}"
+    );
+    assert!(clicks[0].ends_with(",\"b\":2}"), "{}", clicks[0]);
+    let _ = std::fs::remove_file(&r.path);
+    let _ = std::fs::remove_file(&track);
+}

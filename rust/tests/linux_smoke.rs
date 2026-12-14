@@ -248,6 +248,43 @@ fn field(line: &str, key: &str) -> Option<f64> {
     rest[..end].parse().ok()
 }
 
+/// An active pointer grab by another X client, released on drop.
+struct PointerGrab(x11rb::rust_connection::RustConnection);
+
+impl PointerGrab {
+    fn take() -> Self {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ConnectionExt, EventMask, GrabMode, GrabStatus};
+        let (conn, screen) = x11rb::connect(None).expect("connect to X");
+        let root = conn.setup().roots[screen].root;
+        let reply = conn
+            .grab_pointer(
+                false,
+                root,
+                EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+                x11rb::NONE,
+                x11rb::NONE,
+                x11rb::CURRENT_TIME,
+            )
+            .unwrap()
+            .reply()
+            .unwrap();
+        assert_eq!(reply.status, GrabStatus::SUCCESS, "grab the pointer");
+        PointerGrab(conn)
+    }
+}
+
+impl Drop for PointerGrab {
+    fn drop(&mut self) {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::ConnectionExt;
+        let _ = self.0.ungrab_pointer(x11rb::CURRENT_TIME);
+        let _ = self.0.flush();
+    }
+}
+
 #[test]
 fn clicks_and_moves_are_logged_x11() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -287,6 +324,13 @@ fn clicks_and_moves_are_logged_x11() {
     std::thread::sleep(Duration::from_millis(100));
     xdotool(&["click", "3"]);
     xdotool(&["click", "4"]); // the wheel: not a click
+                              // Another client grabs the pointer (as a window manager, a menu or a
+                              // drag does): XInput 2.1+ still delivers the raw click.
+    {
+        let _grab = PointerGrab::take();
+        xdotool(&["click", "2"]);
+        std::thread::sleep(Duration::from_millis(100));
+    }
     std::thread::sleep(Duration::from_millis(300));
     xdotool(&["mousemove", "640", "120"]); // its top-left corner
     std::thread::sleep(Duration::from_millis(300));
@@ -320,7 +364,7 @@ fn clicks_and_moves_are_logged_x11() {
             .iter()
             .map(|l| l.rsplit(':').next().unwrap())
             .collect::<Vec<_>>(),
-        ["0}", "1}"],
+        ["0}", "1}", "2}"],
         "{text}"
     );
     for click in &clicks {

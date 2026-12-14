@@ -294,7 +294,9 @@ pub(crate) fn parse_xcursor(bytes: &[u8]) -> Vec<XcursorImage> {
         };
         // Each pixel is a little-endian ARGB word.
         let rgba = pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| [p[2], p[1], p[0], p[3]])
             .collect();
         sizes_seen.push(size);

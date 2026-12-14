@@ -3,7 +3,10 @@
 //!
 //! * Samples: `QueryPointer` at 120 Hz, normalized to the recorded area.
 //! * Clicks: XInput2 raw button presses on the root window (every client's
-//!   clicks, without grabbing anything).
+//!   clicks, without grabbing anything). XInput 2.1+ is asked for: to 2.0
+//!   clients the server sends raw events only while no client grabs the
+//!   pointer, so clicks during window-manager focus clicks, menus and drags
+//!   would be lost.
 //! * Kind: the XFixes cursor name (Xcursor names the theme cursors it
 //!   loads), updated by XFixes cursor-change events.
 //!
@@ -26,6 +29,8 @@ use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
 const SAMPLE_INTERVAL_SECS: f64 = 1.0 / 120.0;
+/// The XInput version asked for; raw events during grabs need 2.1.
+const XI_VERSION: (u16, u16) = (2, 2);
 /// Lines reach the file at least this often while recording.
 const FLUSH_INTERVAL_SECS: f64 = 1.0;
 
@@ -94,6 +99,8 @@ impl Drop for X11CursorTracker {
 struct Input {
     conn: RustConnection,
     root: Window,
+    /// The XInput version the server agreed to, when it has XInput 2.
+    xi_version: Option<(u16, u16)>,
     kind: CursorKind,
     atom_kinds: HashMap<Atom, CursorKind>,
 }
@@ -103,6 +110,7 @@ impl Input {
         let mut input = Self {
             conn,
             root,
+            xi_version: None,
             kind: CursorKind::Arrow,
             atom_kinds: HashMap::new(),
         };
@@ -118,11 +126,23 @@ impl Input {
         Ok(input)
     }
 
-    fn select_raw_clicks(&self) -> anyhow::Result<()> {
-        let version = self.conn.xinput_xi_query_version(2, 0)?.reply()?;
-        if version.major_version < 2 {
-            anyhow::bail!("server has XInput {}", version.major_version);
+    fn select_raw_clicks(&mut self) -> anyhow::Result<()> {
+        let reply = self
+            .conn
+            .xinput_xi_query_version(XI_VERSION.0, XI_VERSION.1)?
+            .reply()?;
+        let version = (reply.major_version, reply.minor_version);
+        if version.0 < 2 {
+            anyhow::bail!("server has XInput {}.{}", version.0, version.1);
         }
+        if version < (2, 1) {
+            eprintln!(
+                "bixat_screen_recorder: the X server has XInput {}.{}; clicks while \
+                 another client grabs the pointer are not tracked",
+                version.0, version.1
+            );
+        }
+        self.xi_version = Some(version);
         self.conn
             .xinput_xi_select_events(
                 self.root,
@@ -234,5 +254,25 @@ impl Input {
                 libc::poll(&mut pfd, 1, wait_ms);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On the test X server (tool/linux-test-env.sh), the tracker gets
+    /// XInput 2.1 or newer, so raw clicks arrive during pointer grabs.
+    #[test]
+    fn xinput_2_1_or_newer_is_negotiated() {
+        if std::env::var_os("BIXAT_TEST_XVFB").is_none() {
+            println!("SKIPPED: needs the test X server (tool/linux-test-env.sh)");
+            return;
+        }
+        let (conn, screen) = x11rb::connect(None).expect("connect to the test X server");
+        let root = conn.setup().roots[screen].root;
+        let input = Input::open(conn, root).unwrap();
+        let version = input.xi_version.expect("XInput 2");
+        assert!(version >= (2, 1), "negotiated XInput {version:?}");
     }
 }

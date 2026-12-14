@@ -89,6 +89,19 @@ impl WindowsCursorKinds {
     }
 }
 
+/// Whether the click tracker logs a click. With `exclude_own_windows`, a
+/// click on one of this process's windows (kept out of the video) is
+/// skipped. `owner_at_click` returns the process that owns the top-level
+/// window under the click; it is only asked when windows are excluded.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn keep_click(
+    exclude_own_windows: bool,
+    own_pid: u32,
+    owner_at_click: impl FnOnce() -> Option<u32>,
+) -> bool {
+    !exclude_own_windows || owner_at_click() != Some(own_pid)
+}
+
 /// An X button number as the track's `b`: 0 left, 1 right, 2 middle.
 /// Buttons 4–7 are the wheel and 8/9 the side buttons: `None`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -179,6 +192,17 @@ mod tests {
         assert_eq!(kinds.kind(1000 + 32515), CursorKind::Arrow);
         assert_eq!(kinds.kind(0xdead), CursorKind::Arrow);
         assert_eq!(kinds.kind(0), CursorKind::Arrow);
+    }
+
+    #[test]
+    fn clicks_on_own_windows_are_skipped_only_when_excluded() {
+        // Not excluded: kept, without looking up the window.
+        assert!(keep_click(false, 7, || panic!("no lookup needed")));
+        // Excluded: this process's window is skipped, others are kept.
+        assert!(!keep_click(true, 7, || Some(7)));
+        assert!(keep_click(true, 7, || Some(8)));
+        // No window under the click (or no owner): kept.
+        assert!(keep_click(true, 7, || None));
     }
 
     #[test]

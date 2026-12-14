@@ -169,7 +169,7 @@ fn setup(config: &RecordingConfig, display: usize) -> anyhow::Result<Pipeline> {
     let cursor = config
         .cursor_track_path
         .as_deref()
-        .map(|path| CursorTracker::start(path, monitor.handle))
+        .map(|path| CursorTracker::start(path, monitor.handle, config.exclude_this_app))
         .transpose()
         .map_err(|e| err(ErrorCode::Failed, format!("cursor track: {e}")))?;
     // Last: frames (and the video's time 0) only start once everything else

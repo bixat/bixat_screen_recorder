@@ -5,13 +5,15 @@
 //!   the monitor rectangle they are normalized to.
 //! * Clicks: a `WH_MOUSE_LL` hook on a second thread with its own message
 //!   loop (low-level hooks run on the installing thread while it pumps
-//!   messages). Hook positions are physical pixels too.
+//!   messages). Hook positions are physical pixels too. With
+//!   `exclude_this_app`, clicks on this process's windows (kept out of the
+//!   video) are not logged.
 //!
 //! Times are `host_time_now()` (QPC) when the event is seen; the writer
 //! makes them relative to the first frame.
 
 use super::host_time_now;
-use crate::desktop::cursor_input::{normalize, MonitorRect, WindowsCursorKinds};
+use crate::desktop::cursor_input::{keep_click, normalize, MonitorRect, WindowsCursorKinds};
 use crate::desktop::cursor_track::CursorTrackWriter;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,15 +24,15 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetCursorInfo, GetCursorPos, GetMessageW, LoadCursorW, PeekMessageW,
-    PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, CURSORINFO, HC_ACTION, MSG,
-    MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT,
-    WM_RBUTTONDOWN, WM_USER,
+    CallNextHookEx, GetAncestor, GetCursorInfo, GetCursorPos, GetMessageW,
+    GetWindowThreadProcessId, LoadCursorW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+    UnhookWindowsHookEx, WindowFromPoint, CURSORINFO, GA_ROOT, HC_ACTION, MSG, MSLLHOOKSTRUCT,
+    PM_NOREMOVE, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_USER,
 };
 
 const SAMPLE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 120);
@@ -49,7 +51,12 @@ pub(crate) struct CursorTracker {
 
 impl CursorTracker {
     /// Creates the track at `path` and starts tracking over `monitor`.
-    pub(crate) fn start(path: &str, monitor: HMONITOR) -> anyhow::Result<Self> {
+    /// `exclude_own_windows`: skip clicks on this process's windows.
+    pub(crate) fn start(
+        path: &str,
+        monitor: HMONITOR,
+        exclude_own_windows: bool,
+    ) -> anyhow::Result<Self> {
         let writer: SharedWriter = Arc::new(Mutex::new(CursorTrackWriter::create(path)?));
         let rect = physical_rect(monitor)
             .ok_or_else(|| anyhow::anyhow!("cannot read the monitor's rectangle"))?;
@@ -68,7 +75,7 @@ impl CursorTracker {
             hook: None,
         };
         // Without the hook the track still has samples: not an error.
-        match start_hook(writer, rect) {
+        match start_hook(writer, rect, exclude_own_windows) {
             Ok(hook) => tracker.hook = Some(hook),
             Err(e) => eprintln!("bixat_screen_recorder: no click tracking: {e}"),
         }
@@ -195,10 +202,30 @@ fn sample_loop(writer: &SharedWriter, rect: MonitorRect, stop: &AtomicBool) {
 struct HookTarget {
     writer: SharedWriter,
     rect: MonitorRect,
+    exclude_own_windows: bool,
+    own_pid: u32,
 }
 
 thread_local! {
     static HOOK_TARGET: RefCell<Option<HookTarget>> = const { RefCell::new(None) };
+}
+
+/// The process owning the top-level window at `pt` (physical pixels; the
+/// hook thread is per-monitor DPI aware).
+fn window_owner(pt: POINT) -> Option<u32> {
+    // SAFETY: plain window queries; a missing window gives a null handle,
+    // which the calls below accept and report as no owner.
+    unsafe {
+        let hwnd = WindowFromPoint(pt);
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let root = GetAncestor(hwnd, GA_ROOT);
+        let window = if root.is_invalid() { hwnd } else { root };
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        (pid != 0).then_some(pid)
+    }
 }
 
 /// The track's button for a low-level mouse message.
@@ -220,6 +247,11 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
             let pt = unsafe { (*(lparam.0 as *const MSLLHOOKSTRUCT)).pt };
             HOOK_TARGET.with(|target| {
                 if let Some(target) = target.borrow().as_ref() {
+                    if !keep_click(target.exclude_own_windows, target.own_pid, || {
+                        window_owner(pt)
+                    }) {
+                        return;
+                    }
                     let (x, y) = normalize(f64::from(pt.x), f64::from(pt.y), target.rect);
                     if let Ok(mut w) = target.writer.lock() {
                         w.click(now, x, y, b);
@@ -234,13 +266,24 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
 
 /// Starts the hook thread; returns its thread id (for `WM_QUIT`) and handle
 /// once the hook is installed.
-fn start_hook(writer: SharedWriter, rect: MonitorRect) -> anyhow::Result<(u32, JoinHandle<()>)> {
+fn start_hook(
+    writer: SharedWriter,
+    rect: MonitorRect,
+    exclude_own_windows: bool,
+) -> anyhow::Result<(u32, JoinHandle<()>)> {
     let (ready_tx, ready_rx) = mpsc::channel::<Result<u32, String>>();
     let thread = std::thread::Builder::new()
         .name("bixat-clicks".into())
         .spawn(move || {
             per_monitor_dpi_aware();
-            HOOK_TARGET.with(|t| *t.borrow_mut() = Some(HookTarget { writer, rect }));
+            let target = HookTarget {
+                writer,
+                rect,
+                exclude_own_windows,
+                // SAFETY: no preconditions.
+                own_pid: unsafe { GetCurrentProcessId() },
+            };
+            HOOK_TARGET.with(|t| *t.borrow_mut() = Some(target));
             let mut msg = MSG::default();
             // SAFETY: creates this thread's message queue, so WM_QUIT posted
             // right after "ready" is not lost.
