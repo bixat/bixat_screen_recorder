@@ -109,8 +109,9 @@ class RecordingConfig {
   /// on X11, and Wayland's portal lets the user pick what to share).
   final bool excludeThisApp;
 
-  /// Wayland only: where to write cursor samples as NDJSON.
-  final String? cursorLogPath;
+  /// Where to write the cursor track (NDJSON, see `desktop::cursor_track`).
+  /// Written on Wayland so far; ignored elsewhere.
+  final String? cursorTrackPath;
 
   const RecordingConfig({
     required this.outputPath,
@@ -121,7 +122,7 @@ class RecordingConfig {
     this.bitrateKbps,
     required this.audio,
     required this.excludeThisApp,
-    this.cursorLogPath,
+    this.cursorTrackPath,
   });
 
   @override
@@ -134,7 +135,7 @@ class RecordingConfig {
       bitrateKbps.hashCode ^
       audio.hashCode ^
       excludeThisApp.hashCode ^
-      cursorLogPath.hashCode;
+      cursorTrackPath.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -149,7 +150,7 @@ class RecordingConfig {
           bitrateKbps == other.bitrateKbps &&
           audio == other.audio &&
           excludeThisApp == other.excludeThisApp &&
-          cursorLogPath == other.cursorLogPath;
+          cursorTrackPath == other.cursorTrackPath;
 }
 
 class RecordingResult {
@@ -163,6 +164,10 @@ class RecordingResult {
   /// [`host_time_now`].
   final double? firstFrameHostTime;
 
+  /// The cursor is drawn into the video (e.g. Wayland without cursor
+  /// metadata); the cursor track then has no samples.
+  final bool cursorEmbedded;
+
   const RecordingResult({
     required this.path,
     required this.durationMs,
@@ -170,6 +175,7 @@ class RecordingResult {
     required this.height,
     required this.hasAudio,
     this.firstFrameHostTime,
+    required this.cursorEmbedded,
   });
 
   @override
@@ -179,7 +185,8 @@ class RecordingResult {
       width.hashCode ^
       height.hashCode ^
       hasAudio.hashCode ^
-      firstFrameHostTime.hashCode;
+      firstFrameHostTime.hashCode ^
+      cursorEmbedded.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -191,5 +198,6 @@ class RecordingResult {
           width == other.width &&
           height == other.height &&
           hasAudio == other.hasAudio &&
-          firstFrameHostTime == other.firstFrameHostTime;
+          firstFrameHostTime == other.firstFrameHostTime &&
+          cursorEmbedded == other.cursorEmbedded;
 }

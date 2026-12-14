@@ -67,13 +67,13 @@ void main() {
       outputPath: '/tmp/out.mp4',
       audio: AudioSource.both,
       excludeThisApp: true,
-      cursorLogPath: 'c.ndjson',
+      cursorTrackPath: 'c.ndjson',
     ));
 
     final c = api.started!;
     expect(c.audio, rust.AudioMode.both);
     expect(c.excludeThisApp, isTrue);
-    expect(c.cursorLogPath, 'c.ndjson');
+    expect(c.cursorTrackPath, 'c.ndjson');
     expect(c.outputPath, '/tmp/out.mp4');
     expect(c.fps, 60);
     expect(c.maxResolution, 720);
@@ -167,6 +167,7 @@ void main() {
       height: 1080,
       hasAudio: true,
       firstFrameHostTime: 12.5,
+      cursorEmbedded: true,
     );
 
     final video = await recorder.stop();
@@ -178,6 +179,7 @@ void main() {
     expect(video.height, 1080);
     expect(video.hasAudio, isTrue);
     expect(video.firstFrameHostTime, 12.5);
+    expect(video.cursorEmbedded, isTrue);
   });
 
   test('supportedAudioSources maps AudioMode to AudioSource', () async {

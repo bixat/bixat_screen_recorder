@@ -414,7 +414,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       bitrateKbps: dco_decode_opt_box_autoadd_u_32(arr[5]),
       audio: dco_decode_audio_mode(arr[6]),
       excludeThisApp: dco_decode_bool(arr[7]),
-      cursorLogPath: dco_decode_opt_String(arr[8]),
+      cursorTrackPath: dco_decode_opt_String(arr[8]),
     );
   }
 
@@ -422,8 +422,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   RecordingResult dco_decode_recording_result(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return RecordingResult(
       path: dco_decode_String(arr[0]),
       durationMs: dco_decode_u_64(arr[1]),
@@ -431,6 +431,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       height: dco_decode_u_32(arr[3]),
       hasAudio: dco_decode_bool(arr[4]),
       firstFrameHostTime: dco_decode_opt_box_autoadd_f_64(arr[5]),
+      cursorEmbedded: dco_decode_bool(arr[6]),
     );
   }
 
@@ -620,7 +621,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_bitrateKbps = sse_decode_opt_box_autoadd_u_32(deserializer);
     var var_audio = sse_decode_audio_mode(deserializer);
     var var_excludeThisApp = sse_decode_bool(deserializer);
-    var var_cursorLogPath = sse_decode_opt_String(deserializer);
+    var var_cursorTrackPath = sse_decode_opt_String(deserializer);
     return RecordingConfig(
         outputPath: var_outputPath,
         fps: var_fps,
@@ -630,7 +631,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         bitrateKbps: var_bitrateKbps,
         audio: var_audio,
         excludeThisApp: var_excludeThisApp,
-        cursorLogPath: var_cursorLogPath);
+        cursorTrackPath: var_cursorTrackPath);
   }
 
   @protected
@@ -642,13 +643,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_height = sse_decode_u_32(deserializer);
     var var_hasAudio = sse_decode_bool(deserializer);
     var var_firstFrameHostTime = sse_decode_opt_box_autoadd_f_64(deserializer);
+    var var_cursorEmbedded = sse_decode_bool(deserializer);
     return RecordingResult(
         path: var_path,
         durationMs: var_durationMs,
         width: var_width,
         height: var_height,
         hasAudio: var_hasAudio,
-        firstFrameHostTime: var_firstFrameHostTime);
+        firstFrameHostTime: var_firstFrameHostTime,
+        cursorEmbedded: var_cursorEmbedded);
   }
 
   @protected
@@ -830,7 +833,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_u_32(self.bitrateKbps, serializer);
     sse_encode_audio_mode(self.audio, serializer);
     sse_encode_bool(self.excludeThisApp, serializer);
-    sse_encode_opt_String(self.cursorLogPath, serializer);
+    sse_encode_opt_String(self.cursorTrackPath, serializer);
   }
 
   @protected
@@ -843,6 +846,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.height, serializer);
     sse_encode_bool(self.hasAudio, serializer);
     sse_encode_opt_box_autoadd_f_64(self.firstFrameHostTime, serializer);
+    sse_encode_bool(self.cursorEmbedded, serializer);
   }
 
   @protected

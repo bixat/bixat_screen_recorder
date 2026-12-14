@@ -1,4 +1,5 @@
-//! Linux backend: GStreamer, with `ximagesrc` on X11.
+//! Linux backend: GStreamer, with `ximagesrc` on X11 and the ScreenCast
+//! portal's PipeWire stream (fed through `appsrc`) on Wayland.
 //!
 //! `start_recording` builds the pipeline (pipeline.rs), plays it and waits
 //! for the first frame, then hands it to a thread that handles the bus
@@ -7,13 +8,19 @@
 //!
 //! `exclude_this_app` is ignored on X11: ximagesrc reads the composed
 //! screen and can't leave windows out. The app hides its windows instead.
-//! Wayland (ScreenCast portal) is not wired up yet and reports
-//! `unsupported:`.
+//! On Wayland the portal's dialog decides what is shared (`display_id` is
+//! ignored too); the cursor comes as metadata and is written to the cursor
+//! track (wayland.rs).
 
 mod audio;
+mod cursor_log;
 mod encoders;
 mod pipeline;
+mod portal;
+mod pw_stream;
 mod session;
+mod spa_pod;
+mod wayland;
 mod x11;
 
 use super::common::bitrate::{default_kbps, fit_resolution};
@@ -37,7 +44,11 @@ fn x11_ready() -> bool {
 }
 
 pub(crate) fn is_supported() -> bool {
-    x11_ready() && x11::screen().is_ok()
+    match session::kind() {
+        SessionKind::X11 => x11_ready() && x11::screen().is_ok(),
+        SessionKind::Wayland => wayland::supported(),
+        SessionKind::Unknown => false,
+    }
 }
 
 pub(crate) fn supported_audio() -> Vec<AudioMode> {
@@ -49,6 +60,16 @@ pub(crate) fn supported_audio() -> Vec<AudioMode> {
 }
 
 pub(crate) fn get_displays() -> Vec<DisplayInfo> {
+    if session::kind() == SessionKind::Wayland {
+        // The portal's dialog lets the user pick the monitor.
+        if !wayland::ready() {
+            return Vec::new();
+        }
+        return vec![DisplayInfo {
+            id: 0,
+            title: "Chosen in system dialog".into(),
+        }];
+    }
     if !x11_ready() {
         return Vec::new();
     }
@@ -86,20 +107,12 @@ pub(crate) fn start_recording(config: RecordingConfig) -> anyhow::Result<()> {
         }
         *slot = None;
     }
-    match session::kind() {
-        SessionKind::X11 => {}
-        SessionKind::Wayland => {
-            return Err(err(
-                ErrorCode::Unsupported,
-                "Wayland screen capture is not available yet",
-            ))
-        }
-        SessionKind::Unknown => {
-            return Err(err(
-                ErrorCode::Unsupported,
-                "no X11 or Wayland session (DISPLAY / WAYLAND_DISPLAY unset)",
-            ))
-        }
+    let kind = session::kind();
+    if kind == SessionKind::Unknown {
+        return Err(err(
+            ErrorCode::Unsupported,
+            "no X11 or Wayland session (DISPLAY / WAYLAND_DISPLAY unset)",
+        ));
     }
     pipeline::init()?;
     if config.output_path.is_empty() {
@@ -111,6 +124,39 @@ pub(crate) fn start_recording(config: RecordingConfig) -> anyhow::Result<()> {
             format!("fps must be 1–240, got {}", config.fps),
         ));
     }
+    let started = if kind == SessionKind::Wayland {
+        wayland::start(&config).map(|(recorder, capture)| (recorder, Some(capture)))
+    } else {
+        start_x11(&config).map(|recorder| (recorder, None))
+    };
+    let (recorder, capture) = started?;
+    // The system may have ended the capture while it started.
+    if capture.as_ref().is_some_and(|c| c.ended_by_system()) {
+        recorder.request_stop();
+    }
+    let cursor_embedded = capture
+        .as_ref()
+        .map_or(config.show_cursor, |c| c.cursor_embedded);
+    let thread = std::thread::Builder::new()
+        .name("bixat-recorder".into())
+        .spawn({
+            let recorder = recorder.clone();
+            let path = config.output_path.clone();
+            move || finish(&recorder, path, capture, cursor_embedded)
+        })
+        .map_err(|e| {
+            recorder.abort();
+            err(
+                ErrorCode::Failed,
+                format!("cannot start the recording thread: {e}"),
+            )
+        })?;
+    *slot = Some(Recording { recorder, thread });
+    Ok(())
+}
+
+/// Builds and starts the X11 pipeline for `config.display_id`.
+fn start_x11(config: &RecordingConfig) -> anyhow::Result<Arc<Recorder>> {
     let (monitors, root_w, root_h) = x11::screen().map_err(|e| {
         err(
             ErrorCode::Unsupported,
@@ -126,7 +172,7 @@ pub(crate) fn start_recording(config: RecordingConfig) -> anyhow::Result<()> {
     let (startx, starty, endx, endy) = x11::crop(monitor, root_w, root_h);
     let (crop_w, crop_h) = (endx - startx + 1, endy - starty + 1);
     let (width, height) = fit_resolution(crop_w, crop_h, config.max_resolution);
-    let source = ximagesrc(&config, startx, starty, endx, endy)?;
+    let source = ximagesrc(config, startx, starty, endx, endy)?;
     let recorder = Arc::new(pipeline::build(
         source,
         &EncodeSpec {
@@ -142,27 +188,16 @@ pub(crate) fn start_recording(config: RecordingConfig) -> anyhow::Result<()> {
             audio: config.audio,
         },
     )?);
-    if let Err(e) = recorder.start() {
-        // Nothing was recorded: don't leave an empty file behind.
-        let _ = std::fs::remove_file(&config.output_path);
-        return Err(e);
-    }
-    let thread = std::thread::Builder::new()
-        .name("bixat-recorder".into())
-        .spawn({
-            let recorder = recorder.clone();
-            let path = config.output_path.clone();
-            move || finish(&recorder, path)
-        })
-        .map_err(|e| {
-            recorder.abort();
-            err(
-                ErrorCode::Failed,
-                format!("cannot start the recording thread: {e}"),
-            )
-        })?;
-    *slot = Some(Recording { recorder, thread });
-    Ok(())
+    start_or_clean_up(&recorder, &config.output_path)?;
+    Ok(recorder)
+}
+
+/// Starts `recorder`; if that fails nothing was recorded, so the (empty)
+/// output file is removed.
+fn start_or_clean_up(recorder: &Recorder, path: &str) -> anyhow::Result<()> {
+    recorder.start().inspect_err(|_| {
+        let _ = std::fs::remove_file(path);
+    })
 }
 
 pub(crate) fn stop_recording() -> anyhow::Result<RecordingResult> {
@@ -202,8 +237,19 @@ fn ximagesrc(
 }
 
 /// The recording thread: runs until stop or source loss, then finalizes.
-fn finish(recorder: &Recorder, path: String) -> anyhow::Result<RecordingResult> {
-    let ending = recorder.run()?;
+fn finish(
+    recorder: &Recorder,
+    path: String,
+    capture: Option<wayland::Capture>,
+    cursor_embedded: bool,
+) -> anyhow::Result<RecordingResult> {
+    let ending = recorder.run();
+    // Read before closing: closing disconnects the stream itself.
+    let stopped_by_system = capture.as_ref().is_some_and(|c| c.ended_by_system());
+    if let Some(capture) = capture {
+        capture.close();
+    }
+    let ending = ending?;
     // The fragmented MP4 stays if remuxing fails: it plays too.
     if let Err(e) = pipeline::remux_to_mp4(&path) {
         eprintln!("bixat_screen_recorder: {e}; kept the fragmented MP4");
@@ -215,8 +261,11 @@ fn finish(recorder: &Recorder, path: String) -> anyhow::Result<RecordingResult> 
         height: recorder.height,
         has_audio: recorder.has_audio,
         first_frame_host_time: recorder.first_frame_host_time(),
+        cursor_embedded,
     };
-    if let Ending::SourceLost(why) = ending {
+    if stopped_by_system {
+        emit_ended("stopped_by_system");
+    } else if let Ending::SourceLost(why) = ending {
         eprintln!("bixat_screen_recorder: capture ended: {why}");
         emit_ended("source_closed");
     }

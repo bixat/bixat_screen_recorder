@@ -250,6 +250,8 @@ fn record(
                 height,
                 has_audio,
                 first_frame_host_time: first,
+                // WGC draws the cursor into the frames when asked to.
+                cursor_embedded: config.show_cursor,
             })
         }
         (Err(e), _) => Err(e),

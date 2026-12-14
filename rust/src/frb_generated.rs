@@ -455,7 +455,7 @@ impl SseDecode for crate::api::recorder::RecordingConfig {
         let mut var_bitrateKbps = <Option<u32>>::sse_decode(deserializer);
         let mut var_audio = <crate::api::recorder::AudioMode>::sse_decode(deserializer);
         let mut var_excludeThisApp = <bool>::sse_decode(deserializer);
-        let mut var_cursorLogPath = <Option<String>>::sse_decode(deserializer);
+        let mut var_cursorTrackPath = <Option<String>>::sse_decode(deserializer);
         return crate::api::recorder::RecordingConfig {
             output_path: var_outputPath,
             fps: var_fps,
@@ -465,7 +465,7 @@ impl SseDecode for crate::api::recorder::RecordingConfig {
             bitrate_kbps: var_bitrateKbps,
             audio: var_audio,
             exclude_this_app: var_excludeThisApp,
-            cursor_log_path: var_cursorLogPath,
+            cursor_track_path: var_cursorTrackPath,
         };
     }
 }
@@ -479,6 +479,7 @@ impl SseDecode for crate::api::recorder::RecordingResult {
         let mut var_height = <u32>::sse_decode(deserializer);
         let mut var_hasAudio = <bool>::sse_decode(deserializer);
         let mut var_firstFrameHostTime = <Option<f64>>::sse_decode(deserializer);
+        let mut var_cursorEmbedded = <bool>::sse_decode(deserializer);
         return crate::api::recorder::RecordingResult {
             path: var_path,
             duration_ms: var_durationMs,
@@ -486,6 +487,7 @@ impl SseDecode for crate::api::recorder::RecordingResult {
             height: var_height,
             has_audio: var_hasAudio,
             first_frame_host_time: var_firstFrameHostTime,
+            cursor_embedded: var_cursorEmbedded,
         };
     }
 }
@@ -630,7 +632,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::recorder::RecordingConfig {
             self.bitrate_kbps.into_into_dart().into_dart(),
             self.audio.into_into_dart().into_dart(),
             self.exclude_this_app.into_into_dart().into_dart(),
-            self.cursor_log_path.into_into_dart().into_dart(),
+            self.cursor_track_path.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -656,6 +658,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::recorder::RecordingResult {
             self.height.into_into_dart().into_dart(),
             self.has_audio.into_into_dart().into_dart(),
             self.first_frame_host_time.into_into_dart().into_dart(),
+            self.cursor_embedded.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -828,7 +831,7 @@ impl SseEncode for crate::api::recorder::RecordingConfig {
         <Option<u32>>::sse_encode(self.bitrate_kbps, serializer);
         <crate::api::recorder::AudioMode>::sse_encode(self.audio, serializer);
         <bool>::sse_encode(self.exclude_this_app, serializer);
-        <Option<String>>::sse_encode(self.cursor_log_path, serializer);
+        <Option<String>>::sse_encode(self.cursor_track_path, serializer);
     }
 }
 
@@ -841,6 +844,7 @@ impl SseEncode for crate::api::recorder::RecordingResult {
         <u32>::sse_encode(self.height, serializer);
         <bool>::sse_encode(self.has_audio, serializer);
         <Option<f64>>::sse_encode(self.first_frame_host_time, serializer);
+        <bool>::sse_encode(self.cursor_embedded, serializer);
     }
 }
 

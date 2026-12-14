@@ -128,3 +128,50 @@ Xvfb has a single XRandR output. `second_monitor_geometry_is_cropped` adds a
 640x480 monitor at +640+120 with `xrandr --setmonitor` (only when
 `BIXAT_TEST_XVFB` is set, as the script does) and records it. That needs
 `-noreset`: without it the monitor is gone as soon as xrandr disconnects.
+
+## Wayland: no `pipewire` crate
+
+The Wayland backend (`src/desktop/linux/{portal,pw_stream,spa_pod,wayland,cursor_log}.rs`)
+gets the screen from the xdg-desktop-portal ScreenCast session (`ashpd`,
+D-Bus only, without its `pipewire` feature) and reads the PipeWire stream
+through libpipewire-0.3 opened with `dlopen`.
+
+The `pipewire` crate was tried first. Its newest release (0.10.1, via
+`ashpd` 0.14's `pipewire` feature) still fails against Ubuntu 22.04's
+PipeWire 0.3.48 headers, like 0.8.0 above:
+
+```
+error[E0425]: cannot find function `spa_meta_region_is_valid` in crate `spa_sys`
+error[E0425]: cannot find function `spa_meta_first` in crate `spa_sys`
+error[E0560]: struct `spa_video_info_raw` has no field named `flags`
+error[E0308]: mismatched types   (modifier: expected `i64`, found `u64`)
+error: could not compile `libspa` (lib) due to 7 previous errors
+```
+
+Since cargokit builds the crate on the app developer's machine, a
+header-version-bound dependency would break every Linux build (X11
+included) on some distro. Instead `pw_stream.rs` declares the ~20
+functions and the stable C structs it needs (`pw_buffer`, `spa_buffer`,
+`spa_meta_*`, `pw_stream_events` at version 0). `spa_pod.rs` builds the
+four SPA pods by hand; its tests compare them byte for byte with output of
+the C `spa_pod_builder`. No build-time PipeWire package is needed, and
+without libpipewire at run time only Wayland reports `unsupported:`.
+
+### Wayland tests
+
+The portal needs a real desktop, so the tests connect to a local PipeWire
+daemon instead. `tool/linux-test-env.sh` starts `pipewire`, `wireplumber`
+and a D-Bus session bus when they are installed (the Docker image has them)
+and sets `BIXAT_TEST_PIPEWIRE`. `pw_test_source.rs` is a 320x240 video
+source with cursor metadata that drives the graph, as a compositor does.
+Against it the tests check frames, timestamps and cursor metas
+(`pw_stream.rs`), a full recording through `appsrc` with its cursor track,
+and the source going away ending the recording (`wayland.rs`). Without
+the daemon these tests print `SKIPPED` and pass.
+
+Manual check, not automated: `wayland_portal_records_with_cursor_log`. On
+a GNOME or KDE Wayland session, record with `cursorTrackPath` set and
+`showCursor: false`. The dialog appears; the MP4 plays; `cursor.ndjson`
+has samples that follow the pointer, with `iBeam` over text and
+`pointingHand` over links. "Stop sharing" ends the recording with
+`onCaptureEnded('stopped_by_system')`.

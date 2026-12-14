@@ -38,7 +38,7 @@ fn config(name: &str, audio: AudioMode) -> RecordingConfig {
         bitrate_kbps: None,
         audio,
         exclude_this_app: false,
-        cursor_log_path: None,
+        cursor_track_path: None,
     }
 }
 

@@ -140,7 +140,7 @@ class DesktopRecorder extends RecorderPlatform {
           bitrateKbps: options.bitrateKbps,
           audio: _toMode(options.audio),
           excludeThisApp: options.excludeThisApp,
-          cursorLogPath: options.cursorLogPath,
+          cursorTrackPath: options.cursorTrackPath,
         )));
   }
 
@@ -156,6 +156,7 @@ class DesktopRecorder extends RecorderPlatform {
       height: r.height,
       hasAudio: r.hasAudio,
       firstFrameHostTime: r.firstFrameHostTime,
+      cursorEmbedded: r.cursorEmbedded,
     );
   }
 

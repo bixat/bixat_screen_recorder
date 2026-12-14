@@ -56,3 +56,9 @@ RUN git clone --depth 1 --branch ${FLUTTER_VERSION} \
 # layer so adding it doesn't rebuild the toolchains above.
 RUN apt-get update && apt-get install -y --no-install-recommends x11-xserver-utils \
     && rm -rf /var/lib/apt/lists/*
+
+# PipeWire + WirePlumber (+ a D-Bus session bus) for the Wayland stream
+# tests in src/desktop/linux (tool/linux-test-env.sh starts them).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      pipewire wireplumber dbus-daemon \
+    && rm -rf /var/lib/apt/lists/*

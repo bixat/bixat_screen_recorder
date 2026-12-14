@@ -1,10 +1,14 @@
 //! Platform backends behind `crate::api::recorder`.
 //!
 //! `windows` and `linux` are only compiled on their OS. Every other OS gets
-//! `other`, which reports `unsupported:`. `common` is plain Rust shared by
-//! all of them (error codes, the capture-event sink).
+//! `other`, which reports `unsupported:`. `common` and `cursor_track` are plain
+//! Rust shared by all of them (error codes, the capture-event sink, the
+//! cursor track file).
 
 pub(crate) mod common;
+// The cursor track file; written by the Wayland backend so far.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod cursor_track;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -13,10 +17,10 @@ mod windows;
 
 #[cfg(target_os = "linux")]
 use linux as imp;
-#[cfg(target_os = "windows")]
-use windows as imp;
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 use other as imp;
+#[cfg(target_os = "windows")]
+use windows as imp;
 
 pub(crate) use common::set_event_sink;
 pub(crate) use imp::{
@@ -38,10 +42,16 @@ mod other {
         Vec::new()
     }
     pub(crate) fn start_recording(_config: RecordingConfig) -> anyhow::Result<()> {
-        Err(err(ErrorCode::Unsupported, "the Rust recorder only runs on Windows and Linux"))
+        Err(err(
+            ErrorCode::Unsupported,
+            "the Rust recorder only runs on Windows and Linux",
+        ))
     }
     pub(crate) fn stop_recording() -> anyhow::Result<RecordingResult> {
-        Err(err(ErrorCode::Unsupported, "the Rust recorder only runs on Windows and Linux"))
+        Err(err(
+            ErrorCode::Unsupported,
+            "the Rust recorder only runs on Windows and Linux",
+        ))
     }
     pub(crate) fn host_time_now() -> f64 {
         0.0

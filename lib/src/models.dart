@@ -43,7 +43,7 @@ class RecordingOptions {
     this.webChunkInterval = const Duration(seconds: 1),
     this.webDisplayAudio = true,
     this.onWebEnded,
-    this.cursorLogPath,
+    this.cursorTrackPath,
   });
 
   /// Target frame rate. Desktop only emits frames when the screen changes.
@@ -128,11 +128,16 @@ class RecordingOptions {
   /// app stops the recording.
   final void Function()? onWebEnded;
 
-  /// **Linux Wayland only** (ignored elsewhere): where to write the cursor
-  /// samples as NDJSON. On Wayland the cursor is never drawn into the video;
-  /// its position and shape arrive as metadata with each frame instead. See
-  /// the README for the file format.
-  final String? cursorLogPath;
+  /// **Linux Wayland only for now** (ignored elsewhere): where to write the
+  /// cursor track, one JSON object per line:
+  /// `{"t":0.008333,"x":0.5,"y":0.25,"k":"iBeam"}`. `t` is seconds since
+  /// the video's first frame; `x`/`y` are normalized to the recorded
+  /// display (top-left origin); `k` is the cursor shape (`arrow`,
+  /// `pointingHand`, `iBeam`, `crosshair`, `resizeLeftRight`,
+  /// `resizeUpDown`, `closedHand`). Clicks are `{"t":…,"x":…,"y":…,"b":0}`
+  /// (0 left, 1 right, 2 middle). When the cursor ends up drawn into the
+  /// video instead ([RecordedVideo.cursorEmbedded]), the file stays empty.
+  final String? cursorTrackPath;
 
   Map<String, Object?> toMap() => {
         'fps': fps,
@@ -159,6 +164,7 @@ class RecordedVideo {
     this.height,
     this.hasAudio = false,
     this.firstFrameHostTime,
+    this.cursorEmbedded = false,
   });
 
   /// File path on desktop and mobile. `null` on web.
@@ -189,6 +195,12 @@ class RecordedVideo {
   /// Video time 0 is this moment, so subtracting it lines up events you
   /// timestamped on that clock (cursor, clicks, keys) with the video.
   final double? firstFrameHostTime;
+
+  /// **Windows and Linux** (false elsewhere): the cursor is drawn into the
+  /// video. On Wayland that happens with [RecordingOptions.showCursor], or
+  /// when the system can't send the cursor separately; the cursor track
+  /// then has no samples.
+  final bool cursorEmbedded;
 
   /// Suggested file extension (`mp4` or `webm`).
   String get extension => mimeType.contains('webm') ? 'webm' : 'mp4';
