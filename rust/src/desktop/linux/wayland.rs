@@ -679,12 +679,17 @@ mod tests {
         let duration = recorder.duration_ms() as f64;
         assert!(
             (duration - expected).abs() <= tolerance,
-            "duration {duration} ms, recorded for {expected:.1} ms"
+            "duration {duration} ms, recorded for {expected:.1} ms (tolerance {tolerance:.1})"
         );
         let file = file_duration_ms(&config.output_path);
+        // The encoder and muxer may end the file a few frames early (up to
+        // 2 frames measured with one CPU, 2.4 on a CI runner), so the file gets a wider
+        // margin; an idle screen that was not repeated would be about
+        // 2500 ms short.
+        let file_tolerance = tolerance + 2.0 * interval;
         assert!(
-            (file - expected).abs() <= tolerance,
-            "file {file:.1} ms, recorded for {expected:.1} ms"
+            (file - expected).abs() <= file_tolerance,
+            "file {file:.1} ms, recorded for {expected:.1} ms, recorder said {duration} ms (tolerance {file_tolerance:.1})"
         );
     }
 
