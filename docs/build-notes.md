@@ -163,10 +163,16 @@ The portal needs a real desktop, so the tests connect to a local PipeWire
 daemon instead. `tool/linux-test-env.sh` starts `pipewire`, `wireplumber`
 and a D-Bus session bus when they are installed (the Docker image has them)
 and sets `BIXAT_TEST_PIPEWIRE`. `pw_test_source.rs` is a 320x240 video
-source with cursor metadata that drives the graph, as a compositor does.
-Against it the tests check frames, timestamps and cursor metas
-(`pw_stream.rs`), a full recording through `appsrc` with its cursor track,
-and the source going away ending the recording (`wayland.rs`). Without
+source with cursor metadata that drives the graph, as a compositor does:
+at 30 fps, or damage-only (one frame when the stream starts, then one per
+`send_frame`, like mutter and KWin on an idle screen). Against it the
+tests check:
+- frames, timestamps and cursor metas (`pw_stream.rs`);
+- a full recording through `appsrc` with its cursor track (`wayland.rs`);
+- that an idle screen starts recording and the video lasts until `stop`;
+  the last frame is repeated at the recording's fps (`wayland.rs`);
+- that the source going away doesn't end the recording; only a stream
+  error/disconnect or the portal's `Closed` signal does (`wayland.rs`). Without
 the daemon these tests print `SKIPPED` and pass.
 
 Manual check, not automated: `wayland_portal_records_with_cursor_log`. On

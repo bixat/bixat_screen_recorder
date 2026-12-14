@@ -5,6 +5,13 @@
 //! Frames are timestamped with the PipeWire buffer's time (CLOCK_MONOTONIC,
 //! like the pipeline clock), so `first_frame_host_time` and the track's
 //! `t` share the clock of `host_time_now`.
+//!
+//! Compositors send a frame when the stream starts and then only when the
+//! screen changes. The newest frame is kept, and a pusher thread feeds
+//! `appsrc` at the recording's fps: each new frame once, and the last one
+//! again while the screen stays still. So recording starts on an idle
+//! screen (whose only frame came before the pipeline played), and the
+//! video lasts until `stop`.
 
 use super::cursor_log::{self, CursorLog};
 use super::pipeline::{self, EncodeSpec, Recorder};
@@ -20,16 +27,15 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use std::os::fd::OwnedFd;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// How long the stream may take to agree on a format after the dialog.
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A PipeWire time further than this from now is not on our clock.
 const MAX_CLOCK_SKEW_NS: i64 = 1_000_000_000;
-/// How long the stream may stay paused before the capture counts as ended.
-const PAUSE_GRACE: Duration = Duration::from_secs(2);
 /// Frames waiting in `appsrc` before new ones are dropped.
 const MAX_QUEUED_FRAMES: u64 = 4;
 
@@ -43,17 +49,27 @@ pub(crate) fn supported() -> bool {
     ready() && portal::available()
 }
 
+/// The newest frame from the stream, tightly packed.
+struct Latest {
+    buffer: gst::Buffer,
+    info: VideoInfo,
+    /// CLOCK_MONOTONIC ns when it was captured.
+    host_ns: i64,
+    /// Counts frames, so the pusher knows whether this one is new.
+    seq: u64,
+}
+
 /// State shared by the PipeWire thread, the portal and the recorder.
 struct Shared {
     fps: u32,
     format: Mutex<Option<VideoInfo>>,
     format_changed: Condvar,
-    appsrc: OnceLock<(gst_app::AppSrc, VideoInfo)>,
     recorder: OnceLock<Arc<Recorder>>,
     cursor: Mutex<Option<CursorLog>>,
+    latest: Mutex<Option<Latest>>,
+    /// Tells the pusher thread to end.
+    stop_pushing: AtomicBool,
     streaming: AtomicBool,
-    /// Bumped on every Paused and Streaming state (see `state_changed`).
-    pauses: AtomicU64,
     ended_by_system: AtomicBool,
     /// The capture is being closed: the stream's own disconnect is not
     /// the system ending it.
@@ -75,6 +91,11 @@ impl Shared {
         // fall between its check and its wait).
         drop(self.format.lock());
         self.format_changed.notify_all();
+    }
+
+    /// The time between two frames at the recording's fps, in ns.
+    fn interval_ns(&self) -> u64 {
+        1_000_000_000 / u64::from(self.fps.max(1))
     }
 
     fn wait_for_format(&self) -> anyhow::Result<VideoInfo> {
@@ -110,60 +131,36 @@ fn host_ns(pts_ns: Option<i64>) -> i64 {
 /// Runs on PipeWire's thread.
 struct Handler {
     shared: Arc<Shared>,
-    last_pts: Option<gst::ClockTime>,
-    warned_size: bool,
 }
 
 impl Handler {
-    fn push_frame(&mut self, frame: &Frame<'_>, host_ns: i64) {
-        let Some((appsrc, info)) = self.shared.appsrc.get() else {
+    /// Copies `frame` into [`Shared::latest`] for the pusher.
+    fn keep_frame(&self, frame: &Frame<'_>, host_ns: i64) {
+        let Ok(mut latest) = self.shared.latest.lock() else {
             return;
         };
-        if frame.info.width != info.width || frame.info.height != info.height {
-            if !self.warned_size {
-                self.warned_size = true;
-                eprintln!(
-                    "bixat_screen_recorder: the shared screen changed size to {}x{}; \
-                     dropping frames",
-                    frame.info.width, frame.info.height
-                );
-            }
+        // Copy no more than `fps` frames per second (a little slack for
+        // jitter); the pusher sends no more anyway.
+        let interval = (self.shared.interval_ns() * 9 / 10) as i64;
+        if latest
+            .as_ref()
+            .is_some_and(|l| host_ns < l.host_ns + interval)
+        {
             return;
         }
-        if appsrc.current_state() != gst::State::Playing {
-            return;
-        }
-        let Some(base) = appsrc.base_time() else {
-            return;
-        };
-        let Some(pts) = u64::try_from(host_ns)
-            .ok()
-            .and_then(|ns| ns.checked_sub(base.nseconds()))
-            .map(gst::ClockTime::from_nseconds)
-        else {
-            return;
-        };
-        // At most `fps` frames per second (a little slack for jitter).
-        let interval = gst::ClockTime::from_nseconds(900_000_000 / u64::from(self.shared.fps));
-        if self.last_pts.is_some_and(|last| pts < last + interval) {
-            return;
-        }
+        let info = frame.info;
         let row = info.width as usize * 4;
-        let size = row * info.height as usize;
-        if appsrc.current_level_bytes() > MAX_QUEUED_FRAMES * size as u64 {
-            return;
-        }
-        let mut data = Vec::with_capacity(size);
+        let mut data = Vec::with_capacity(row * info.height as usize);
         for y in 0..info.height as usize {
             data.extend_from_slice(&frame.data[y * frame.stride..][..row]);
         }
-        let mut buffer = gst::Buffer::from_mut_slice(data);
-        if let Some(b) = buffer.get_mut() {
-            b.set_pts(pts);
-        }
-        if appsrc.push_buffer(buffer).is_ok() {
-            self.last_pts = Some(pts);
-        }
+        let seq = latest.as_ref().map_or(0, |l| l.seq) + 1;
+        *latest = Some(Latest {
+            buffer: gst::Buffer::from_mut_slice(data),
+            info,
+            host_ns,
+            seq,
+        });
     }
 
     fn log_cursor(&self, cursor: Option<&CursorMeta<'_>>, host_ns: i64) {
@@ -215,7 +212,7 @@ impl StreamHandler for Handler {
     ) {
         let host = host_ns(pts_ns);
         if let Some(frame) = &frame {
-            self.push_frame(frame, host);
+            self.keep_frame(frame, host);
         }
         self.log_cursor(cursor.as_ref(), host);
     }
@@ -229,25 +226,86 @@ impl StreamHandler for Handler {
             StreamState::Unconnected if self.shared.streaming.load(Ordering::SeqCst) => {
                 self.shared.end_by_system("stream disconnected")
             }
-            // Streaming → Paused: the link is gone (the shared screen went
-            // away) or the stream is renegotiating. Only the first lasts.
-            StreamState::Paused if self.shared.streaming.load(Ordering::SeqCst) => {
-                let paused = self.shared.pauses.fetch_add(1, Ordering::SeqCst) + 1;
-                let shared = self.shared.clone();
-                let _ = std::thread::Builder::new()
-                    .name("bixat-pw-paused".into())
-                    .spawn(move || {
-                        std::thread::sleep(PAUSE_GRACE);
-                        if shared.pauses.load(Ordering::SeqCst) == paused {
-                            shared.end_by_system("the shared screen went away");
-                        }
-                    });
-            }
+            // Paused (no link right now) is not an end: an idle or
+            // renegotiating stream does that too. The portal's Closed
+            // signal reports a share the user stopped.
             _ => {}
         }
-        if state == StreamState::Streaming {
-            // Cancels a pending pause.
-            self.shared.pauses.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Feeds `appsrc` until [`Shared::stop_pushing`]: every new frame once,
+/// with its capture time, and the last frame again whenever no new one
+/// came for a frame interval. Each buffer lasts one interval.
+fn push_frames(shared: &Shared, appsrc: &gst_app::AppSrc, info: VideoInfo) {
+    let interval = shared.interval_ns();
+    let tick = Duration::from_nanos(interval / 2);
+    let max_queued = MAX_QUEUED_FRAMES * u64::from(info.width) * u64::from(info.height) * 4;
+    let mut last: Option<(gst::Buffer, u64)> = None;
+    let mut seen_seq = 0;
+    while !shared.stop_pushing.load(Ordering::SeqCst) {
+        std::thread::sleep(tick);
+        if appsrc.current_state() != gst::State::Playing {
+            continue;
+        }
+        let Some(base) = appsrc.base_time().map(|b| b.nseconds()) else {
+            continue;
+        };
+        let Some(now) = u64::try_from(now_ns())
+            .ok()
+            .and_then(|n| n.checked_sub(base))
+        else {
+            continue;
+        };
+        let last_pts = last.as_ref().map(|(_, pts)| *pts);
+        // One frame per interval.
+        if last_pts.is_some_and(|pts| now < pts + interval)
+            || appsrc.current_level_bytes() > max_queued
+        {
+            continue;
+        }
+        let new = shared.latest.lock().ok().and_then(|l| {
+            l.as_ref()
+                .filter(|l| l.seq != seen_seq)
+                .map(|l| (l.buffer.clone(), l.info, l.host_ns, l.seq))
+        });
+        let next = match new {
+            Some((buffer, frame_info, host_ns, seq)) => {
+                seen_seq = seq;
+                if (frame_info.width, frame_info.height) == (info.width, info.height) {
+                    // Its capture time, unless that is before the pipeline
+                    // started or not after the previous frame.
+                    let captured = u64::try_from(host_ns)
+                        .ok()
+                        .and_then(|h| h.checked_sub(base));
+                    let pts = match (captured, last_pts) {
+                        (Some(c), Some(prev)) => c.max(prev + interval).min(now),
+                        (Some(c), None) => c,
+                        (None, _) => now,
+                    };
+                    Some((buffer, pts))
+                } else {
+                    eprintln!(
+                        "bixat_screen_recorder: the shared screen is now {}x{}, not \
+                         {}x{}; repeating the last frame",
+                        frame_info.width, frame_info.height, info.width, info.height
+                    );
+                    last.as_ref().map(|(b, _)| (b.clone(), now))
+                }
+            }
+            // The screen didn't change: repeat the last frame.
+            None => last.as_ref().map(|(b, _)| (b.clone(), now)),
+        };
+        let Some((mut buffer, pts)) = next else {
+            continue;
+        };
+        {
+            let b = buffer.make_mut();
+            b.set_pts(gst::ClockTime::from_nseconds(pts));
+            b.set_duration(gst::ClockTime::from_nseconds(interval));
+        }
+        if appsrc.push_buffer(buffer.clone()).is_ok() {
+            last = Some((buffer, pts));
         }
     }
 }
@@ -273,6 +331,7 @@ fn cursor_track(path: Option<&str>, mode: CursorMode) -> anyhow::Result<(Option<
 
 /// A running Wayland capture, owned by the recording thread.
 pub(crate) struct Capture {
+    pusher: Option<JoinHandle<()>>,
     // Field order is drop order: stop PipeWire before closing the session.
     stream: Option<PwStream>,
     portal: Option<PortalSession>,
@@ -286,9 +345,17 @@ impl Capture {
         self.shared.ended_by_system.load(Ordering::SeqCst)
     }
 
+    fn stop_pusher(&mut self) {
+        self.shared.stop_pushing.store(true, Ordering::SeqCst);
+        if let Some(pusher) = self.pusher.take() {
+            let _ = pusher.join();
+        }
+    }
+
     /// Stops the stream, closes the session and flushes the cursor track.
     pub(crate) fn close(mut self) {
         self.shared.closing.store(true, Ordering::SeqCst);
+        self.stop_pusher();
         self.stream = None;
         self.portal = None;
         if let Ok(mut slot) = self.shared.cursor.lock() {
@@ -297,6 +364,12 @@ impl Capture {
             }
             *slot = None;
         }
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.stop_pusher();
     }
 }
 
@@ -347,11 +420,11 @@ fn record(
         fps: config.fps,
         format: Mutex::new(None),
         format_changed: Condvar::new(),
-        appsrc: OnceLock::new(),
         recorder: OnceLock::new(),
         cursor: Mutex::new(cursor),
+        latest: Mutex::new(None),
+        stop_pushing: AtomicBool::new(false),
         streaming: AtomicBool::new(false),
-        pauses: AtomicU64::new(0),
         ended_by_system: AtomicBool::new(false),
         closing: AtomicBool::new(false),
     });
@@ -366,12 +439,11 @@ fn record(
         source.cursor_mode == CursorMode::METADATA,
         Box::new(Handler {
             shared: shared.clone(),
-            last_pts: None,
-            warned_size: false,
         }),
     )
     .map_err(|e| err(ErrorCode::Failed, e))?;
-    let capture = Capture {
+    let mut capture = Capture {
+        pusher: None,
         stream: Some(stream),
         portal,
         shared: shared.clone(),
@@ -399,7 +471,21 @@ fn record(
         .is_live(true)
         .do_timestamp(false)
         .build();
-    let _ = shared.appsrc.set((appsrc.clone(), info));
+    capture.pusher = Some(
+        std::thread::Builder::new()
+            .name("bixat-wayland-frames".into())
+            .spawn({
+                let shared = shared.clone();
+                let appsrc = appsrc.clone();
+                move || push_frames(&shared, &appsrc, info)
+            })
+            .map_err(|e| {
+                err(
+                    ErrorCode::Failed,
+                    format!("cannot start the frame thread: {e}"),
+                )
+            })?,
+    );
     let recorder = Arc::new(pipeline::build(
         appsrc.upcast(),
         &EncodeSpec {
@@ -478,12 +564,17 @@ mod tests {
     /// Records the test source (pw_test_source.rs) through `record`.
     fn record_test_source(
         name: &str,
+        damage_only: bool,
     ) -> Option<(RecordingConfig, Arc<Recorder>, Capture, TestSource)> {
         let (Some(source_remote), Some(fd)) = (test_remote(), test_remote()) else {
             return None;
         };
         pipeline::init().unwrap();
-        let source = TestSource::start(source_remote);
+        let source = if damage_only {
+            TestSource::start_damage_only(source_remote)
+        } else {
+            TestSource::start(source_remote)
+        };
         let dir = std::path::PathBuf::from(temp_path(name));
         let config = test_config(dir.parent().unwrap());
         let encoder = pipeline::check_elements(&["appsrc"], AudioMode::None).unwrap();
@@ -504,7 +595,7 @@ mod tests {
 
     #[test]
     fn records_a_pipewire_stream_with_its_cursor_track() {
-        let Some((config, recorder, capture, _source)) = record_test_source("record") else {
+        let Some((config, recorder, capture, _source)) = record_test_source("record", false) else {
             return;
         };
         std::thread::sleep(Duration::from_millis(1500));
@@ -540,21 +631,74 @@ mod tests {
         }
     }
 
+    /// The MP4's duration in ms, read back with GStreamer.
+    fn file_duration_ms(path: &str) -> f64 {
+        use gstreamer_pbutils as pbutils;
+        let uri = gst::glib::filename_to_uri(path, None).unwrap();
+        let info = pbutils::Discoverer::new(gst::ClockTime::from_seconds(15))
+            .unwrap()
+            .discover_uri(&uri)
+            .unwrap();
+        info.duration().unwrap().nseconds() as f64 / 1e6
+    }
+
     #[test]
-    fn source_going_away_ends_the_recording() {
-        let Some((config, recorder, capture, source)) = record_test_source("gone") else {
+    fn damage_only_screen_starts_and_is_recorded_to_the_end() {
+        // One frame when the stream starts (before the pipeline plays),
+        // then nothing until `send_frame`, like an idle desktop.
+        let Some((config, recorder, capture, source)) = record_test_source("idle", true) else {
+            return;
+        };
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(!capture.ended_by_system(), "an idle screen is not the end");
+        source.send_frame();
+        std::thread::sleep(Duration::from_millis(1000));
+        let stopped = crate::desktop::linux::host_time_now();
+        recorder.request_stop();
+        recorder.run().unwrap();
+        assert!(!capture.ended_by_system());
+        capture.close();
+        pipeline::remux_to_mp4(&config.output_path).unwrap();
+
+        let first = recorder.first_frame_host_time().unwrap();
+        let expected = (stopped - first) * 1000.0;
+        // One frame interval at 30 fps, plus scheduling slack.
+        let tolerance = 1000.0 / f64::from(config.fps) + 5.0;
+        let duration = recorder.duration_ms() as f64;
+        assert!(
+            (duration - expected).abs() <= tolerance,
+            "duration {duration} ms, recorded for {expected:.1} ms"
+        );
+        let file = file_duration_ms(&config.output_path);
+        assert!(
+            (file - expected).abs() <= tolerance,
+            "file {file:.1} ms, recorded for {expected:.1} ms"
+        );
+    }
+
+    #[test]
+    fn only_the_system_ends_the_recording() {
+        let Some((config, recorder, capture, source)) = record_test_source("gone", false) else {
             return;
         };
         std::thread::sleep(Duration::from_millis(500));
+        // The source going away pauses the stream: not an end by itself
+        // (the portal's Closed signal is).
         drop(source);
-        // The stream disconnects; that asks the recorder to stop, so `run`
-        // returns without `request_stop`.
+        std::thread::sleep(Duration::from_millis(3000));
+        assert!(!capture.ended_by_system());
+        // What the portal's Closed signal or a stream error does:
+        capture.shared.end_by_system("test");
         let ending = recorder.run().unwrap();
         assert!(matches!(ending, pipeline::Ending::Stopped));
         assert!(capture.ended_by_system());
         capture.close();
         pipeline::remux_to_mp4(&config.output_path).unwrap();
-        assert!(recorder.duration_ms() >= 300);
+        assert!(
+            recorder.duration_ms() >= 3000,
+            "{} ms",
+            recorder.duration_ms()
+        );
     }
 
     #[test]

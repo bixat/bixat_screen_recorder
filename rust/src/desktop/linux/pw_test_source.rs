@@ -2,10 +2,13 @@
 //! BGRx frames of 0x80 bytes with a header (CLOCK_MONOTONIC pts) and a
 //! cursor meta whose x moves one pixel per frame (`x = 10 + n % 100`,
 //! `y = 120`, a 4×4 opaque black RGBA bitmap, hotspot (1, 1)). Like a
-//! compositor's screen cast it drives the graph, at 30 frames per second.
+//! compositor's screen cast it drives the graph: at 30 frames per second
+//! ([`TestSource::start`]), or only when the screen "changes"
+//! ([`TestSource::start_damage_only`]: one frame once streaming, then one
+//! per [`TestSource::send_frame`]), like mutter and KWin.
 
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -29,20 +32,33 @@ fn test_fn<F: Copy>(name: &CStr) -> F {
 }
 
 /// Pointers handed to the trigger thread.
-struct Ptrs(*mut Opaque, *mut Opaque);
+struct Ptrs(*mut Opaque, *mut Opaque, *mut Source);
 // SAFETY: used only under the thread loop's lock.
 unsafe impl Send for Ptrs {}
+
+/// Shared by the source's callbacks, its ticker thread and the test.
+#[derive(Default)]
+struct Controls {
+    stop: AtomicBool,
+    streaming: AtomicBool,
+    /// Damage-only mode: frames still to send. A frame counts as sent once
+    /// a buffer carried it (right after the link comes up, PipeWire may
+    /// have none to give yet).
+    pending: AtomicU32,
+    continuous: bool,
+}
 
 struct Source {
     lib: &'static Lib,
     stream: *mut Opaque,
     frame: u32,
+    controls: Arc<Controls>,
 }
 
 static SOURCE_EVENTS: StreamEvents = StreamEvents {
     version: 0,
     destroy: None,
-    state_changed: None,
+    state_changed: Some(source_state_changed),
     control_info: None,
     io_changed: None,
     param_changed: Some(source_param_changed),
@@ -51,6 +67,19 @@ static SOURCE_EVENTS: StreamEvents = StreamEvents {
     process: Some(source_process),
     drained: None,
 };
+
+unsafe extern "C" fn source_state_changed(
+    data: *mut c_void,
+    _old: c_int,
+    state: c_int,
+    _error: *const c_char,
+) {
+    let source = unsafe { &*data.cast::<Source>() };
+    source.controls.streaming.store(
+        StreamState::from_raw(state) == StreamState::Streaming,
+        Ordering::SeqCst,
+    );
+}
 
 unsafe extern "C" fn source_param_changed(data: *mut c_void, id: u32, param: *const c_void) {
     if param.is_null() || id != spa_pod::PARAM_FORMAT {
@@ -76,11 +105,22 @@ unsafe fn write<T>(base: *mut u8, at: usize, value: T) {
     unsafe { ptr::write_unaligned(base.add(at).cast::<T>(), value) };
 }
 
+/// Continuous mode: the graph asks for each frame.
 unsafe extern "C" fn source_process(data: *mut c_void) {
     let source = unsafe { &mut *data.cast::<Source>() };
+    if source.controls.continuous {
+        unsafe { send(source) };
+    }
+}
+
+/// Fills and queues one buffer; false when PipeWire has none free.
+///
+/// # Safety
+/// On the loop thread or with the loop locked.
+unsafe fn send(source: &mut Source) -> bool {
     let buffer = unsafe { (source.lib.stream_dequeue_buffer)(source.stream) };
     if buffer.is_null() {
-        return;
+        return false;
     }
     unsafe {
         let spa = &*(*buffer).buffer;
@@ -131,6 +171,7 @@ unsafe extern "C" fn source_process(data: *mut c_void) {
         source.frame += 1;
         (source.lib.stream_queue_buffer)(source.stream, buffer);
     }
+    true
 }
 
 /// The running source; dropping it removes it.
@@ -140,15 +181,36 @@ pub(crate) struct TestSource {
     context: *mut Opaque,
     core: *mut Opaque,
     stream: *mut Opaque,
-    stop: Arc<AtomicBool>,
+    controls: Arc<Controls>,
     ticker: Option<JoinHandle<()>>,
     _hook: Box<SpaHook>,
     _source: Box<Source>,
 }
 
 impl TestSource {
+    /// A source sending 30 frames per second.
     pub(crate) fn start(remote: OwnedFd) -> TestSource {
+        Self::start_with(remote, true)
+    }
+
+    /// A source sending a frame once it streams, then only on
+    /// [`TestSource::send_frame`].
+    pub(crate) fn start_damage_only(remote: OwnedFd) -> TestSource {
+        Self::start_with(remote, false)
+    }
+
+    /// Damage-only mode: send one more frame.
+    pub(crate) fn send_frame(&self) {
+        self.controls.pending.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn start_with(remote: OwnedFd, continuous: bool) -> TestSource {
         let lib = lib().unwrap();
+        let controls = Arc::new(Controls {
+            pending: AtomicU32::new(u32::from(!continuous)),
+            continuous,
+            ..Controls::default()
+        });
         unsafe {
             let thread_loop = (lib.thread_loop_new)(c"bixat-test-source".as_ptr(), ptr::null());
             let context =
@@ -165,6 +227,7 @@ impl TestSource {
                 lib,
                 stream,
                 frame: 0,
+                controls: controls.clone(),
             });
             let mut hook = Box::new(SpaHook {
                 link: [ptr::null_mut(); 2],
@@ -186,18 +249,28 @@ impl TestSource {
             );
             (lib.thread_loop_unlock)(thread_loop);
             assert!(rc >= 0, "pw_stream_connect: {rc}");
-            let stop = Arc::new(AtomicBool::new(false));
             let ticker = std::thread::spawn({
-                let stop = stop.clone();
-                let ptrs = Ptrs(thread_loop, stream);
+                let controls = controls.clone();
+                let ptrs = Ptrs(thread_loop, stream, &mut *source);
                 let trigger: unsafe extern "C" fn(*mut Opaque) -> c_int =
                     test_fn(c"pw_stream_trigger_process");
                 move || {
                     let ptrs = ptrs;
-                    while !stop.load(Ordering::SeqCst) {
+                    while !controls.stop.load(Ordering::SeqCst) {
                         std::thread::sleep(std::time::Duration::from_millis(33));
                         (lib.thread_loop_lock)(ptrs.0);
-                        trigger(ptrs.1);
+                        if continuous {
+                            // The graph's process callback makes the frame.
+                            trigger(ptrs.1);
+                        } else if controls.streaming.load(Ordering::SeqCst)
+                            && controls.pending.load(Ordering::SeqCst) > 0
+                            && send(&mut *ptrs.2)
+                        {
+                            // Like mutter on damage: queue the frame, then
+                            // run the graph to deliver it.
+                            controls.pending.fetch_sub(1, Ordering::SeqCst);
+                            trigger(ptrs.1);
+                        }
                         (lib.thread_loop_unlock)(ptrs.0);
                     }
                 }
@@ -208,7 +281,7 @@ impl TestSource {
                 context,
                 core,
                 stream,
-                stop,
+                controls,
                 ticker: Some(ticker),
                 _hook: hook,
                 _source: source,
@@ -245,7 +318,7 @@ impl TestSource {
 impl Drop for TestSource {
     fn drop(&mut self) {
         let lib = self.lib;
-        self.stop.store(true, Ordering::SeqCst);
+        self.controls.stop.store(true, Ordering::SeqCst);
         if let Some(ticker) = self.ticker.take() {
             let _ = ticker.join();
         }
