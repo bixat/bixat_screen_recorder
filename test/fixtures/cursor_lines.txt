@@ -1,0 +1,16 @@
+# Golden cursor-track lines. The Rust writer (rust/src/desktop/cursor_track.rs)
+# and the macOS tracker (CursorTracker.swift) must turn each input into
+# exactly the expected line; both test suites read this file.
+#
+# Tab-separated: type (s = sample, c = click), t, x, y, kind or button,
+# expected line.
+s	0.008333	0.5	0.25	iBeam	{"t":0.008333,"x":0.500000,"y":0.250000,"k":"iBeam"}
+c	1	0.1	0.9	0	{"t":1.000000,"x":0.100000,"y":0.900000,"b":0}
+c	1.3	-0.1	0.25	1	{"t":1.300000,"x":-0.100000,"y":0.250000,"b":1}
+c	3600.25	0.75	0.333333333	2	{"t":3600.250000,"x":0.750000,"y":0.333333,"b":2}
+s	0	0.1234567	-0.25	resizeLeftRight	{"t":0.000000,"x":0.123457,"y":-0.250000,"k":"resizeLeftRight"}
+s	2.5	1	-0.0000001	arrow	{"t":2.500000,"x":1.000000,"y":-0.000000,"k":"arrow"}
+s	12.3456789	0.0078125	1.5	pointingHand	{"t":12.345679,"x":0.007812,"y":1.500000,"k":"pointingHand"}
+s	0.0000005	2.0000005	0.0000125	crosshair	{"t":0.000000,"x":2.000001,"y":0.000013,"k":"crosshair"}
+s	1.0000025	0	0	resizeUpDown	{"t":1.000002,"x":0.000000,"y":0.000000,"k":"resizeUpDown"}
+s	nan	inf	-inf	closedHand	{"t":0.000000,"x":0.000000,"y":0.000000,"k":"closedHand"}

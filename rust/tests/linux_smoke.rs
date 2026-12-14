@@ -231,6 +231,117 @@ fn second_monitor_geometry_is_cropped() {
     let _ = std::fs::remove_file(&r.path);
 }
 
+/// Runs `xdotool` with `args`.
+fn xdotool(args: &[&str]) {
+    let status = std::process::Command::new("xdotool")
+        .args(args)
+        .status()
+        .expect("run xdotool");
+    assert!(status.success(), "xdotool {args:?} failed");
+}
+
+/// The number after `"key":` in a cursor track line.
+fn field(line: &str, key: &str) -> Option<f64> {
+    let start = line.find(&format!("\"{key}\":"))? + key.len() + 3;
+    let rest = &line[start..];
+    let end = rest.find([',', '}']).unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+#[test]
+fn clicks_and_moves_are_logged_x11() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if !supported() {
+        return;
+    }
+    // Moves the real pointer: only on the test X server, with xdotool.
+    if std::env::var_os("BIXAT_TEST_XVFB").is_none()
+        || std::process::Command::new("xdotool")
+            .arg("version")
+            .output()
+            .is_err()
+    {
+        println!("SKIPPED: needs xdotool under tool/linux-test-env.sh");
+        return;
+    }
+    // A 640x480 monitor at +640+120: positions are relative to it.
+    let _monitor = VirtualMonitor::add("BIXAT-C", "640/170x480/127+640+120");
+    let displays = get_displays();
+    let monitor = displays
+        .iter()
+        .find(|d| title_size(&d.title) == (640, 480))
+        .unwrap_or_else(|| panic!("the virtual monitor is missing: {displays:?}"));
+    let mut c = config("cursor", AudioMode::None);
+    let track = format!("{}.cursor.ndjson", c.output_path);
+    c.display_id = Some(monitor.id);
+    c.show_cursor = false;
+    c.cursor_track_path = Some(track.clone());
+
+    xdotool(&["mousemove", "0", "0"]);
+    let started_at = host_time_now();
+    start_recording(c).expect("start_recording");
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["mousemove", "960", "360"]); // the monitor's middle
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["click", "1"]);
+    std::thread::sleep(Duration::from_millis(100));
+    xdotool(&["click", "3"]);
+    xdotool(&["click", "4"]); // the wheel: not a click
+    std::thread::sleep(Duration::from_millis(300));
+    xdotool(&["mousemove", "640", "120"]); // its top-left corner
+    std::thread::sleep(Duration::from_millis(300));
+    let r = stop_recording().expect("stop_recording");
+    assert!(!r.cursor_embedded, "show_cursor is false");
+
+    let text = std::fs::read_to_string(&track).expect("cursor track");
+    let lines: Vec<&str> = text.lines().collect();
+    let samples: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|l| l.contains("\"k\":"))
+        .collect();
+    // ~1.3 s at 120 Hz.
+    assert!(samples.len() >= 100, "{} samples:\n{text}", samples.len());
+    let at = |x: f64, y: f64| {
+        samples
+            .iter()
+            .any(|l| field(l, "x") == Some(x) && field(l, "y") == Some(y))
+    };
+    assert!(at(-1.0, -0.25), "no sample at the root origin:\n{text}");
+    assert!(at(0.5, 0.5), "no sample in the middle:\n{text}");
+    assert!(at(0.0, 0.0), "no sample at the corner:\n{text}");
+    let clicks: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|l| l.contains("\"b\":"))
+        .collect();
+    assert_eq!(
+        clicks
+            .iter()
+            .map(|l| l.rsplit(':').next().unwrap())
+            .collect::<Vec<_>>(),
+        ["0}", "1}"],
+        "{text}"
+    );
+    for click in &clicks {
+        assert!(click.contains(r#""x":0.500000,"y":0.500000"#), "{click}");
+    }
+    // t is relative to the first frame, and in order.
+    let first = r.first_frame_host_time.expect("first_frame_host_time");
+    assert!(first >= started_at);
+    let mut last_t = -1.0;
+    for line in &lines {
+        let t = field(line, "t").unwrap_or_else(|| panic!("no t in {line}"));
+        assert!(t >= 0.0 && t >= last_t - 0.01, "{line}");
+        last_t = f64::max(last_t, t);
+    }
+    assert!(field(lines[0], "t").unwrap() < 0.1, "{}", lines[0]);
+    let end = r.duration_ms as f64 / 1000.0;
+    assert!(last_t <= end + 0.2, "last t {last_t}, video {end} s");
+    let _ = std::fs::remove_file(&r.path);
+    let _ = std::fs::remove_file(&track);
+}
+
 #[test]
 fn short_recording_under_one_second_is_valid() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

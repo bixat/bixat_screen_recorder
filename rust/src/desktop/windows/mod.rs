@@ -6,9 +6,12 @@
 //! clock), timestamps on the QueryPerformanceCounter clock relative to the
 //! first frame, and pulls audio up to "now" on each tick. `stop_recording`
 //! signals the thread and joins it; it finalizes and remuxes the file.
+//! With `cursor_track_path`, cursor.rs samples the cursor and hooks clicks
+//! while recording.
 
 mod audio;
 mod capture;
+mod cursor;
 mod encoder;
 mod exclude;
 mod support;
@@ -18,6 +21,7 @@ use super::common::{emit_ended, err, ErrorCode};
 use crate::api::recorder::{AudioMode, DisplayInfo, RecordingConfig, RecordingResult};
 use audio::{AudioInput, SAMPLE_RATE};
 use capture::{Capture, CaptureShared};
+use cursor::CursorTracker;
 use encoder::{Encoder, EncoderConfig};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -132,6 +136,8 @@ struct Pipeline {
     shared: Arc<CaptureShared>,
     encoder: Encoder,
     audio: Option<AudioInput>,
+    /// Writes the cursor track when `cursor_track_path` is set.
+    cursor: Option<CursorTracker>,
     fps: u32,
 }
 
@@ -160,6 +166,12 @@ fn setup(config: &RecordingConfig, display: usize) -> anyhow::Result<Pipeline> {
             .unwrap_or_else(|| default_kbps(capture.width, capture.height, config.fps)),
         audio: audio.is_some(),
     })?;
+    let cursor = config
+        .cursor_track_path
+        .as_deref()
+        .map(|path| CursorTracker::start(path, monitor.handle))
+        .transpose()
+        .map_err(|e| err(ErrorCode::Failed, format!("cursor track: {e}")))?;
     // Last: frames (and the video's time 0) only start once everything else
     // is ready, so slow encoder/audio setup doesn't count as recording time.
     capture
@@ -170,6 +182,7 @@ fn setup(config: &RecordingConfig, display: usize) -> anyhow::Result<Pipeline> {
         shared,
         encoder,
         audio,
+        cursor,
         fps: config.fps,
     })
 }
@@ -217,8 +230,12 @@ fn record(
         shared,
         encoder,
         audio,
+        cursor,
         ..
     } = pipeline;
+    if let Some(cursor) = cursor {
+        cursor.stop();
+    }
     drop(capture);
     drop(audio);
     let has_audio = encoder.has_audio();
@@ -250,7 +267,8 @@ fn record(
                 height,
                 has_audio,
                 first_frame_host_time: first,
-                // WGC draws the cursor into the frames when asked to.
+                // WGC draws the cursor into the frames when asked to. The
+                // cursor track is written either way.
                 cursor_embedded: config.show_cursor,
             })
         }
@@ -295,6 +313,9 @@ fn encode_loop(p: &mut Pipeline, stop: &AtomicBool, written: &mut u64) -> anyhow
     };
     if let Some(audio) = &p.audio {
         audio.clear();
+    }
+    if let Some(cursor) = &p.cursor {
+        cursor.set_first_frame(first);
     }
 
     let fps = u64::from(p.fps);

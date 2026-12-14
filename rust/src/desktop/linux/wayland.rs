@@ -612,8 +612,8 @@ mod tests {
         assert!(lines.len() >= 10, "{} samples:\n{track}", lines.len());
         let mut last_t = -1.0;
         for line in &lines {
-            // {"t":…,"x":…,"y":0.5,"k":"arrow"}: y = 120 / 240.
-            assert!(line.ends_with(r#","y":0.5,"k":"arrow"}"#), "{line}");
+            // {"t":…,"x":…,"y":0.500000,"k":"arrow"}: y = 120 / 240.
+            assert!(line.ends_with(r#","y":0.500000,"k":"arrow"}"#), "{line}");
             let t: f64 = line[5..line.find(",").unwrap()].parse().unwrap();
             assert!(t >= 0.0 && t >= last_t && t < 2.5, "{line}");
             last_t = t;

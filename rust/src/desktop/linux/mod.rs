@@ -10,7 +10,8 @@
 //! screen and can't leave windows out. The app hides its windows instead.
 //! On Wayland the portal's dialog decides what is shared (`display_id` is
 //! ignored too); the cursor comes as metadata and is written to the cursor
-//! track (wayland.rs).
+//! track (wayland.rs). On X11 x11_cursor.rs writes the cursor track from
+//! its own X connection.
 
 mod audio;
 mod cursor_log;
@@ -22,15 +23,18 @@ mod session;
 mod spa_pod;
 mod wayland;
 mod x11;
+mod x11_cursor;
 
 use super::common::bitrate::{default_kbps, fit_resolution};
 use super::common::{emit_ended, err, ErrorCode};
 use crate::api::recorder::{AudioMode, DisplayInfo, RecordingConfig, RecordingResult};
+use crate::desktop::cursor_input::MonitorRect;
 use gstreamer as gst;
 use pipeline::{EncodeSpec, Ending, Recorder};
 use session::SessionKind;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use x11_cursor::X11CursorTracker;
 
 struct Recording {
     recorder: Arc<Recorder>,
@@ -125,11 +129,11 @@ pub(crate) fn start_recording(config: RecordingConfig) -> anyhow::Result<()> {
         ));
     }
     let started = if kind == SessionKind::Wayland {
-        wayland::start(&config).map(|(recorder, capture)| (recorder, Some(capture)))
+        wayland::start(&config).map(|(recorder, capture)| (recorder, Some(capture), None))
     } else {
-        start_x11(&config).map(|recorder| (recorder, None))
+        start_x11(&config).map(|(recorder, tracker)| (recorder, None, tracker))
     };
-    let (recorder, capture) = started?;
+    let (recorder, capture, tracker) = started?;
     // The system may have ended the capture while it started.
     if capture.as_ref().is_some_and(|c| c.ended_by_system()) {
         recorder.request_stop();
@@ -142,7 +146,7 @@ pub(crate) fn start_recording(config: RecordingConfig) -> anyhow::Result<()> {
         .spawn({
             let recorder = recorder.clone();
             let path = config.output_path.clone();
-            move || finish(&recorder, path, capture, cursor_embedded)
+            move || finish(&recorder, path, capture, tracker, cursor_embedded)
         })
         .map_err(|e| {
             recorder.abort();
@@ -155,8 +159,11 @@ pub(crate) fn start_recording(config: RecordingConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Builds and starts the X11 pipeline for `config.display_id`.
-fn start_x11(config: &RecordingConfig) -> anyhow::Result<Arc<Recorder>> {
+/// Builds and starts the X11 pipeline for `config.display_id`, and the
+/// cursor tracker when `config.cursor_track_path` is set.
+fn start_x11(
+    config: &RecordingConfig,
+) -> anyhow::Result<(Arc<Recorder>, Option<X11CursorTracker>)> {
     let (monitors, root_w, root_h) = x11::screen().map_err(|e| {
         err(
             ErrorCode::Unsupported,
@@ -188,8 +195,27 @@ fn start_x11(config: &RecordingConfig) -> anyhow::Result<Arc<Recorder>> {
             audio: config.audio,
         },
     )?);
+    // Before the pipeline plays, so the track covers the first frame; the
+    // writer drops what came earlier.
+    let tracker = config
+        .cursor_track_path
+        .as_deref()
+        .map(|path| {
+            let area = MonitorRect {
+                x: f64::from(startx),
+                y: f64::from(starty),
+                width: f64::from(crop_w),
+                height: f64::from(crop_h),
+            };
+            X11CursorTracker::start(path, area)
+        })
+        .transpose()
+        .map_err(|e| err(ErrorCode::Failed, format!("cursor track: {e}")))?;
     start_or_clean_up(&recorder, &config.output_path)?;
-    Ok(recorder)
+    if let (Some(tracker), Some(first)) = (&tracker, recorder.first_frame_host_time()) {
+        tracker.set_first_frame(first);
+    }
+    Ok((recorder, tracker))
 }
 
 /// Starts `recorder`; if that fails nothing was recorded, so the (empty)
@@ -241,9 +267,13 @@ fn finish(
     recorder: &Recorder,
     path: String,
     capture: Option<wayland::Capture>,
+    tracker: Option<X11CursorTracker>,
     cursor_embedded: bool,
 ) -> anyhow::Result<RecordingResult> {
     let ending = recorder.run();
+    if let Some(tracker) = tracker {
+        tracker.stop();
+    }
     // Read before closing: closing disconnects the stream itself.
     let stopped_by_system = capture.as_ref().is_some_and(|c| c.ended_by_system());
     if let Some(capture) = capture {

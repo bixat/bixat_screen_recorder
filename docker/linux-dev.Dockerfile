@@ -62,3 +62,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends x11-xserver-uti
 RUN apt-get update && apt-get install -y --no-install-recommends \
       pipewire wireplumber dbus-daemon \
     && rm -rf /var/lib/apt/lists/*
+
+# xdotool moves and clicks the pointer for the X11 cursor track test
+# (tests/linux_smoke.rs).
+RUN apt-get update && apt-get install -y --no-install-recommends xdotool \
+    && rm -rf /var/lib/apt/lists/*

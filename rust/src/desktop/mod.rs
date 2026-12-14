@@ -1,12 +1,16 @@
 //! Platform backends behind `crate::api::recorder`.
 //!
 //! `windows` and `linux` are only compiled on their OS. Every other OS gets
-//! `other`, which reports `unsupported:`. `common` and `cursor_track` are plain
-//! Rust shared by all of them (error codes, the capture-event sink, the
-//! cursor track file).
+//! `other`, which reports `unsupported:`. `common`, `cursor_track` and
+//! `cursor_input` are plain Rust shared by all of them (error codes, the
+//! capture-event sink, the cursor track file, the input trackers' tables).
 
 pub(crate) mod common;
-// The cursor track file; written by the Wayland backend so far.
+// The input trackers' OS-independent parts (Windows and X11).
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+pub(crate) mod cursor_input;
+// The cursor track file, written by the Windows, X11 and Wayland backends.
+// Its cursor-image matching is Wayland's alone.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod cursor_track;
 

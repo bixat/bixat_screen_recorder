@@ -42,8 +42,9 @@ pub struct RecordingConfig {
     /// Keep this app's windows out of the video (Windows only; not possible
     /// on X11, and Wayland's portal lets the user pick what to share).
     pub exclude_this_app: bool,
-    /// Where to write the cursor track (NDJSON, see `desktop::cursor_track`).
-    /// Written on Wayland so far; ignored elsewhere.
+    /// Where to write the cursor track (NDJSON, see `desktop::cursor_track`):
+    /// pointer samples at 120 Hz and clicks on Windows and X11, the cursor
+    /// metadata on Wayland. `None` tracks nothing.
     pub cursor_track_path: Option<String>,
 }
 
@@ -57,8 +58,9 @@ pub struct RecordingResult {
     /// When the first frame was captured, in seconds on the same clock as
     /// [`host_time_now`].
     pub first_frame_host_time: Option<f64>,
-    /// The cursor is drawn into the video (e.g. Wayland without cursor
-    /// metadata); the cursor track then has no samples.
+    /// The cursor is drawn into the video (`show_cursor`, or Wayland
+    /// without cursor metadata). On Wayland the cursor track then has no
+    /// samples; Windows and X11 write it either way.
     pub cursor_embedded: bool,
 }
 

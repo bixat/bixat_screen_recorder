@@ -109,8 +109,9 @@ class RecordingConfig {
   /// on X11, and Wayland's portal lets the user pick what to share).
   final bool excludeThisApp;
 
-  /// Where to write the cursor track (NDJSON, see `desktop::cursor_track`).
-  /// Written on Wayland so far; ignored elsewhere.
+  /// Where to write the cursor track (NDJSON, see `desktop::cursor_track`):
+  /// pointer samples at 120 Hz and clicks on Windows and X11, the cursor
+  /// metadata on Wayland. `None` tracks nothing.
   final String? cursorTrackPath;
 
   const RecordingConfig({
@@ -164,8 +165,9 @@ class RecordingResult {
   /// [`host_time_now`].
   final double? firstFrameHostTime;
 
-  /// The cursor is drawn into the video (e.g. Wayland without cursor
-  /// metadata); the cursor track then has no samples.
+  /// The cursor is drawn into the video (`show_cursor`, or Wayland
+  /// without cursor metadata). On Wayland the cursor track then has no
+  /// samples; Windows and X11 write it either way.
   final bool cursorEmbedded;
 
   const RecordingResult({

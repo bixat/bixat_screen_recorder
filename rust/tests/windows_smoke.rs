@@ -178,3 +178,85 @@ fn stop_when_idle_is_not_recording() {
     let e = stop_recording().expect_err("nothing is recording");
     assert!(e.to_string().starts_with("not_recording:"), "{e}");
 }
+
+/// Sends input events (absolute positions are 0–65535 over the primary
+/// monitor).
+fn send_mouse(
+    flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS,
+    x: i32,
+    y: i32,
+) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT,
+    };
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: x,
+                dy: y,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    // SAFETY: one valid INPUT with its size.
+    let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
+    assert_eq!(sent, 1, "SendInput");
+}
+
+/// The number after `"key":` in a cursor track line.
+fn field(line: &str, key: &str) -> Option<f64> {
+    let start = line.find(&format!("\"{key}\":"))? + key.len() + 3;
+    let rest = &line[start..];
+    let end = rest.find([',', '}']).unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+#[test]
+fn click_is_logged() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
+    };
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = config("cursor", AudioMode::None);
+    let track = format!("{}.cursor.ndjson", cfg.output_path);
+    cfg.cursor_track_path = Some(track.clone());
+    // The primary monitor (display_id None) is the one absolute input uses.
+    if !try_start(cfg) {
+        return;
+    }
+    send_mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, 32768, 32768);
+    std::thread::sleep(Duration::from_millis(500));
+    send_mouse(MOUSEEVENTF_LEFTDOWN, 0, 0);
+    send_mouse(MOUSEEVENTF_LEFTUP, 0, 0);
+    std::thread::sleep(Duration::from_millis(500));
+    let r = match stop_recording() {
+        Ok(r) => r,
+        Err(e) if e.to_string().contains("no frames") => {
+            println!("SKIPPED: the capture delivered no frames: {e}");
+            return;
+        }
+        Err(e) => panic!("stop_recording failed: {e}"),
+    };
+    let text = std::fs::read_to_string(&track).expect("cursor track");
+    let lines: Vec<&str> = text.lines().collect();
+    let samples: Vec<&&str> = lines.iter().filter(|l| l.contains("\"k\":")).collect();
+    // ~1 s at 120 Hz.
+    assert!(samples.len() >= 60, "{} samples:\n{text}", samples.len());
+    let clicks: Vec<&&str> = lines.iter().filter(|l| l.ends_with(",\"b\":0}")).collect();
+    assert_eq!(clicks.len(), 1, "{text}");
+    let click = clicks[0];
+    for key in ["x", "y"] {
+        let v = field(click, key).unwrap();
+        assert!((v - 0.5).abs() < 0.01, "{key} of {click}");
+    }
+    let mut last_t = -1.0;
+    for line in &lines {
+        let t = field(line, "t").unwrap_or_else(|| panic!("no t in {line}"));
+        assert!(t >= 0.0 && t >= last_t - 0.02, "{line}");
+        last_t = last_t.max(t);
+    }
+    let _ = std::fs::remove_file(&r.path);
+    let _ = std::fs::remove_file(&track);
+}

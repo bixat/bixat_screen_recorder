@@ -44,6 +44,8 @@ windows = { version = "0.61", features = [
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_UI_WindowsAndMessaging",
+  # Cursor track: per-monitor DPI positions
+  "Win32_UI_HiDpi",
 ] }
 
 # GStreamer 1.20+ (Ubuntu 22.04) and its plugins come from the distro.
@@ -51,7 +53,8 @@ windows = { version = "0.61", features = [
 libc = "0.2"
 gstreamer = "0.24"
 gstreamer-app = "0.24"
-x11rb = { version = "0.13", features = ["randr"] }
+# xinput + xfixes: clicks and cursor names for the cursor track.
+x11rb = { version = "0.13", features = ["randr", "xinput", "xfixes"] }
 # Wayland: the ScreenCast portal (D-Bus) hands out a PipeWire stream, read
 # through libpipewire loaded at run time (pw_stream.rs, not the pipewire
 # crate: see docs/build-notes.md).
@@ -63,9 +66,11 @@ futures-util = { version = "0.3", default-features = false }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gstreamer-pbutils = "0.24"
 
-# tests/windows_smoke.rs reads the recorded MP4 back with Media Foundation.
+# tests/windows_smoke.rs reads the recorded MP4 back with Media Foundation
+# and clicks with SendInput.
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 windows = { version = "0.61", features = [
+  "Win32_UI_Input_KeyboardAndMouse",
   "Win32_Media_MediaFoundation",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",

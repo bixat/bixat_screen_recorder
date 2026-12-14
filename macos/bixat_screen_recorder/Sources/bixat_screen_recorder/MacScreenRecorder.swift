@@ -19,6 +19,8 @@ struct MacRecordingOptions {
     var onlyThisApp = false
     /// Everything except this process's windows and audio.
     var excludeThisApp = false
+    /// Where to write the cursor track (see CursorTracker.swift).
+    var cursorTrackPath: String?
 
     /// Mic and system audio arrive as separate streams and get mixed after recording.
     var needsMix: Bool { microphone && systemAudio }
@@ -37,6 +39,7 @@ struct MacRecordingOptions {
         systemAudio = audio == "system" || audio == "both"
         onlyThisApp = args["onlyThisApp"] as? Bool ?? false
         excludeThisApp = args["excludeThisApp"] as? Bool ?? false
+        cursorTrackPath = args["cursorTrackPath"] as? String
     }
 }
 
@@ -95,6 +98,7 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
     private var micSession: AVCaptureSession?
     private var isRecording = false
     private var starting = false
+    private var cursorTracker: CursorTracker?
 
     // `queue` only.
     private var writer: AVAssetWriter?
@@ -112,6 +116,9 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
     private var url: URL?
     private var writeURL: URL?
     private var needsMix = false
+    private var cursorEmbedded = false
+    /// Gets the first frame's time.
+    private var frameTracker: CursorTracker?
 
     // MARK: - Displays
 
@@ -185,6 +192,8 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
         isRecording = false
         // Same clock as the sample timestamps.
         let end = CMClockGetTime(CMClockGetHostTimeClock())
+        cursorTracker?.stop()
+        cursorTracker = nil
         let mic = micSession
         let respond: (Result<[String: Any], RecorderError>) -> Void = { [weak self] r in
             DispatchQueue.main.async {
@@ -204,6 +213,8 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
     private func teardown() {
         stream = nil
         micSession = nil
+        cursorTracker?.stop()
+        cursorTracker = nil
     }
 
     // MARK: - Setup
@@ -280,6 +291,9 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
                     return done(e)
                 } catch {
                     return done(.failed(error.localizedDescription))
+                }
+                if let tracker = self.cursorTracker {
+                    tracker.start(ownClicks: options.onlyThisApp || !options.excludeThisApp)
                 }
                 let mic = self.micSession
                 self.stream?.startCapture { error in
@@ -409,6 +423,12 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
         }
 
+        // Cursor track: started with the capture, times re-based to the
+        // first frame.
+        let tracker = try options.cursorTrackPath.map {
+            try CursorTracker(path: $0, displayID: display.displayID)
+        }
+
         // Microphone.
         var session: AVCaptureSession?
         if options.microphone {
@@ -436,11 +456,14 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             self.url = url
             self.writeURL = writeURL
             self.needsMix = options.needsMix
+            self.cursorEmbedded = options.showCursor
+            self.frameTracker = tracker
             self.size = CGSize(width: w, height: h)
             self.frameDuration = CMTime(value: 1, timescale: CMTimeScale(options.fps))
         }
         self.stream = stream
         self.micSession = session
+        self.cursorTracker = tracker
     }
 
     // MARK: - Samples (`queue`)
@@ -486,6 +509,7 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             writer.startSession(atSourceTime: pts)
             sessionStarted = true
             firstTime = pts
+            frameTracker?.setFirstFrame(CMTimeGetSeconds(pts))
         }
         if input.isReadyForMoreMediaData, input.append(sample) {
             lastTime = pts
@@ -526,6 +550,8 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
         url = nil
         writeURL = nil
         needsMix = false
+        cursorEmbedded = false
+        frameTracker = nil
     }
 
     /// Error-message suffix naming the partial recording that was kept.
@@ -568,6 +594,8 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             "hasAudio": audioSamples > 0,
             // Host clock (same as CACurrentMediaTime): video t = 0.
             "firstFrameHostTime": CMTimeGetSeconds(firstTime),
+            // ScreenCaptureKit draws the cursor when showsCursor is set.
+            "cursorEmbedded": cursorEmbedded,
         ]
         let needsMix = self.needsMix
         reset()

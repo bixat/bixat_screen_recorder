@@ -181,3 +181,27 @@ a GNOME or KDE Wayland session, record with `cursorTrackPath` set and
 has samples that follow the pointer, with `iBeam` over text and
 `pointingHand` over links. "Stop sharing" ends the recording with
 `onCaptureEnded('stopped_by_system')`.
+
+## Cursor track tests
+
+The cursor track line format is pinned by `test/fixtures/cursor_lines.txt`
+(fixed 6 decimals for `t`, `x`, `y`). Rust (`cursor_track.rs`) and Swift
+(`CursorTracker.swift`) both check every line of it.
+
+- Host: `cargo test` covers the writer, normalization (also with a 150 %
+  monitor's physical rectangle) and the X11 / Windows cursor → kind tables
+  (`cursor_input.rs`).
+- X11: `clicks_and_moves_are_logged_x11` (`tests/linux_smoke.rs`) records
+  a virtual 640x480 monitor at +640+120 while `xdotool` moves the pointer
+  and clicks, then checks positions, buttons and times. It needs `xdotool`
+  (in the Docker image and on CI) and runs only under
+  `tool/linux-test-env.sh`.
+- Windows: `click_is_logged` (`tests/windows_smoke.rs`) clicks with
+  `SendInput` in the middle of the primary monitor. Runs on CI.
+- macOS: the tracker's XCTests are in the example's `RunnerTests`:
+
+  ```
+  cd example && flutter build macos --debug
+  cd macos && xcodebuild test -workspace Runner.xcworkspace -scheme Runner \
+    -destination 'platform=macOS'
+  ```

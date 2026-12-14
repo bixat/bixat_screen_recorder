@@ -128,15 +128,17 @@ class RecordingOptions {
   /// app stops the recording.
   final void Function()? onWebEnded;
 
-  /// **Linux Wayland only for now** (ignored elsewhere): where to write the
-  /// cursor track, one JSON object per line:
-  /// `{"t":0.008333,"x":0.5,"y":0.25,"k":"iBeam"}`. `t` is seconds since
-  /// the video's first frame; `x`/`y` are normalized to the recorded
-  /// display (top-left origin); `k` is the cursor shape (`arrow`,
-  /// `pointingHand`, `iBeam`, `crosshair`, `resizeLeftRight`,
-  /// `resizeUpDown`, `closedHand`). Clicks are `{"t":…,"x":…,"y":…,"b":0}`
-  /// (0 left, 1 right, 2 middle). When the cursor ends up drawn into the
-  /// video instead ([RecordedVideo.cursorEmbedded]), the file stays empty.
+  /// **Desktop only** (macOS, Windows, Linux; ignored elsewhere): where to
+  /// write the cursor track while recording, one JSON object per line:
+  /// `{"t":0.008333,"x":0.500000,"y":0.250000,"k":"iBeam"}`. `t` is seconds
+  /// since the video's first frame (earlier events are dropped); `x`/`y`
+  /// are normalized to the recorded display (top-left origin, may fall
+  /// outside 0–1); all three have 6 decimals. `k` is the cursor shape
+  /// (`arrow`, `pointingHand`, `iBeam`, `crosshair`, `resizeLeftRight`,
+  /// `resizeUpDown`, `closedHand`). Samples come at 120 Hz. Clicks are
+  /// `{"t":…,"x":…,"y":…,"b":0}` (0 left, 1 right, 2 middle; not on
+  /// Wayland). On Wayland, when the cursor ends up drawn into the video
+  /// ([RecordedVideo.cursorEmbedded]), the file has no samples.
   final String? cursorTrackPath;
 
   Map<String, Object?> toMap() => {
@@ -149,6 +151,7 @@ class RecordingOptions {
         'outputPath': outputPath,
         'onlyThisApp': onlyThisApp,
         'excludeThisApp': excludeThisApp,
+        'cursorTrackPath': cursorTrackPath,
       };
 }
 
@@ -196,10 +199,10 @@ class RecordedVideo {
   /// timestamped on that clock (cursor, clicks, keys) with the video.
   final double? firstFrameHostTime;
 
-  /// **Windows and Linux** (false elsewhere): the cursor is drawn into the
-  /// video. On Wayland that happens with [RecordingOptions.showCursor], or
-  /// when the system can't send the cursor separately; the cursor track
-  /// then has no samples.
+  /// **Desktop only** (false elsewhere): the cursor is drawn into the
+  /// video, i.e. [RecordingOptions.showCursor] was set, or on Wayland the
+  /// system can't send the cursor separately (the cursor track then has no
+  /// samples).
   final bool cursorEmbedded;
 
   /// Suggested file extension (`mp4` or `webm`).

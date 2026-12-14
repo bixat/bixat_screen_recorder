@@ -5,9 +5,13 @@
 //! may fall outside 0–1):
 //!
 //! ```text
-//! {"t":0.008333,"x":0.5,"y":0.25,"k":"iBeam"}   cursor sample
-//! {"t":1.000000,"x":0.1,"y":0.9,"b":0}          click (0 left, 1 right, 2 middle)
+//! {"t":0.008333,"x":0.500000,"y":0.250000,"k":"iBeam"}   cursor sample
+//! {"t":1.000000,"x":0.100000,"y":0.900000,"b":0}          click (0 left, 1 right, 2 middle)
 //! ```
+//!
+//! `t`, `x` and `y` always have 6 decimals. The macOS tracker
+//! (`CursorTracker.swift`) writes the same bytes; both are checked against
+//! `test/fixtures/cursor_lines.txt`.
 //!
 //! Plain Rust, shared by every backend.
 
@@ -43,34 +47,22 @@ impl CursorKind {
     }
 }
 
-/// Seconds with 6 decimals.
-fn time_text(t: f64) -> String {
-    if t.is_finite() {
-        format!("{t:.6}")
+/// Fixed 6 decimals (`0.500000`), as the macOS tracker's `%.6f`; NaN and
+/// infinities are `0.000000`.
+fn num(v: f64) -> String {
+    if v.is_finite() {
+        format!("{v:.6}")
     } else {
-        "0".into()
-    }
-}
-
-/// Rounded to 6 decimals, without trailing zeros (`0.5`, `0.25`, `1`).
-fn coord_text(v: f64) -> String {
-    if !v.is_finite() {
-        return "0".into();
-    }
-    let text = format!("{v:.6}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    match text {
-        "-0" | "" => "0".into(),
-        t => t.to_string(),
+        "0.000000".into()
     }
 }
 
 pub(crate) fn sample_line(t: f64, x: f64, y: f64, kind: CursorKind) -> String {
     format!(
         "{{\"t\":{},\"x\":{},\"y\":{},\"k\":\"{}\"}}",
-        time_text(t),
-        coord_text(x),
-        coord_text(y),
+        num(t),
+        num(x),
+        num(y),
         kind.name()
     )
 }
@@ -78,9 +70,9 @@ pub(crate) fn sample_line(t: f64, x: f64, y: f64, kind: CursorKind) -> String {
 pub(crate) fn click_line(t: f64, x: f64, y: f64, button: u8) -> String {
     format!(
         "{{\"t\":{},\"x\":{},\"y\":{},\"b\":{}}}",
-        time_text(t),
-        coord_text(x),
-        coord_text(y),
+        num(t),
+        num(x),
+        num(y),
         button
     )
 }
@@ -160,9 +152,6 @@ impl CursorTrackWriter {
         });
     }
 
-    // Nothing on Wayland reports clicks; the X11, Windows and macOS input
-    // trackers do.
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub(crate) fn click(&mut self, host_t: f64, x_norm: f64, y_norm: f64, button: u8) {
         self.push(Event::Click {
             t: host_t,
@@ -349,36 +338,62 @@ mod tests {
     fn lines_match_the_app_format() {
         assert_eq!(
             sample_line(0.008333, 0.5, 0.25, CursorKind::IBeam),
-            r#"{"t":0.008333,"x":0.5,"y":0.25,"k":"iBeam"}"#
+            r#"{"t":0.008333,"x":0.500000,"y":0.250000,"k":"iBeam"}"#
         );
         assert_eq!(
             click_line(1.0, 0.1, 0.9, 0),
-            r#"{"t":1.000000,"x":0.1,"y":0.9,"b":0}"#
+            r#"{"t":1.000000,"x":0.100000,"y":0.900000,"b":0}"#
         );
         assert_eq!(
-            sample_line(2.5, 1.0, -0.0000001, CursorKind::Arrow),
-            r#"{"t":2.500000,"x":1,"y":0,"k":"arrow"}"#
-        );
-        assert_eq!(
-            sample_line(0.0, 0.1234567, -0.25, CursorKind::ResizeLeftRight),
-            r#"{"t":0.000000,"x":0.123457,"y":-0.25,"k":"resizeLeftRight"}"#
+            sample_line(f64::NAN, f64::INFINITY, 1.0, CursorKind::Arrow),
+            r#"{"t":0.000000,"x":0.000000,"y":1.000000,"k":"arrow"}"#
         );
     }
 
+    /// `test/fixtures/cursor_lines.txt`, which the macOS tracker's tests
+    /// check too: the same input gives the same bytes on every OS.
+    #[test]
+    fn lines_match_the_shared_golden_file() {
+        let golden = include_str!("../../../test/fixtures/cursor_lines.txt");
+        let mut cases = 0;
+        for row in golden.lines() {
+            if row.is_empty() || row.starts_with('#') {
+                continue;
+            }
+            let f: Vec<&str> = row.split('\t').collect();
+            assert_eq!(f.len(), 6, "{row}");
+            let n = |i: usize| f[i].parse::<f64>().unwrap();
+            let line = match f[0] {
+                "s" => {
+                    let kind = ALL_KINDS
+                        .iter()
+                        .copied()
+                        .find(|k| k.name() == f[4])
+                        .unwrap_or_else(|| panic!("unknown kind {}", f[4]));
+                    sample_line(n(1), n(2), n(3), kind)
+                }
+                "c" => click_line(n(1), n(2), n(3), f[4].parse().unwrap()),
+                other => panic!("unknown row type {other}"),
+            };
+            assert_eq!(line, f[5], "{row}");
+            cases += 1;
+        }
+        assert!(cases >= 8, "the golden file has {cases} cases");
+    }
+
+    const ALL_KINDS: [CursorKind; 7] = [
+        CursorKind::Arrow,
+        CursorKind::PointingHand,
+        CursorKind::IBeam,
+        CursorKind::Crosshair,
+        CursorKind::ResizeLeftRight,
+        CursorKind::ResizeUpDown,
+        CursorKind::ClosedHand,
+    ];
+
     #[test]
     fn kind_names_match_the_app() {
-        let names: Vec<_> = [
-            CursorKind::Arrow,
-            CursorKind::PointingHand,
-            CursorKind::IBeam,
-            CursorKind::Crosshair,
-            CursorKind::ResizeLeftRight,
-            CursorKind::ResizeUpDown,
-            CursorKind::ClosedHand,
-        ]
-        .iter()
-        .map(|k| k.name())
-        .collect();
+        let names: Vec<_> = ALL_KINDS.iter().map(|k| k.name()).collect();
         assert_eq!(
             names,
             [
@@ -403,8 +418,8 @@ mod tests {
         w.flush();
         assert_eq!(
             read(&path),
-            "{\"t\":0.008333,\"x\":0.5,\"y\":0.25,\"k\":\"iBeam\"}\n\
-             {\"t\":1.000000,\"x\":0.1,\"y\":0.9,\"b\":0}\n"
+            "{\"t\":0.008333,\"x\":0.500000,\"y\":0.250000,\"k\":\"iBeam\"}\n\
+             {\"t\":1.000000,\"x\":0.100000,\"y\":0.900000,\"b\":0}\n"
         );
     }
 
@@ -424,8 +439,8 @@ mod tests {
         w.flush();
         assert_eq!(
             read(&path),
-            "{\"t\":0.250000,\"x\":0.3,\"y\":0.3,\"k\":\"pointingHand\"}\n\
-             {\"t\":0.500000,\"x\":0.5,\"y\":0.5,\"k\":\"crosshair\"}\n"
+            "{\"t\":0.250000,\"x\":0.300000,\"y\":0.300000,\"k\":\"pointingHand\"}\n\
+             {\"t\":0.500000,\"x\":0.500000,\"y\":0.500000,\"k\":\"crosshair\"}\n"
         );
     }
 
