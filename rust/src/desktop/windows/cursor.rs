@@ -5,19 +5,25 @@
 //!   the monitor rectangle they are normalized to.
 //! * Clicks: a `WH_MOUSE_LL` hook on a second thread with its own message
 //!   loop (low-level hooks run on the installing thread while it pumps
-//!   messages). Hook positions are physical pixels too. With
-//!   `exclude_this_app`, clicks on this process's windows (kept out of the
-//!   video) are not logged.
+//!   messages). Hook positions are physical pixels too. The hook only
+//!   timestamps the click and queues it: anything slower there (such as
+//!   `WindowFromPoint`, which can wait on a busy window) would stall every
+//!   mouse event on the system. The sampler thread drains the queue; with
+//!   `exclude_this_app` it drops clicks on this process's windows (kept out
+//!   of the video).
 //!
 //! Times are `host_time_now()` (QPC) when the event is seen; the writer
 //! makes them relative to the first frame.
 
 use super::host_time_now;
-use crate::desktop::cursor_input::{keep_click, normalize, MonitorRect, WindowsCursorKinds};
+use crate::desktop::cursor_input::{
+    drain_clicks, normalize, MonitorRect, RawClick, WindowsCursorKinds,
+};
 use crate::desktop::cursor_track::CursorTrackWriter;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use windows::core::PCWSTR;
@@ -38,6 +44,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const SAMPLE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 120);
 /// Lines reach the file at least this often while recording.
 const FLUSH_INTERVAL_SECS: f64 = 1.0;
+/// Clicks queued between two samples; more are dropped (the hook never
+/// waits).
+const CLICK_QUEUE: usize = 256;
 
 type SharedWriter = Arc<Mutex<CursorTrackWriter>>;
 
@@ -61,12 +70,19 @@ impl CursorTracker {
         let rect = physical_rect(monitor)
             .ok_or_else(|| anyhow::anyhow!("cannot read the monitor's rectangle"))?;
         let stop = Arc::new(AtomicBool::new(false));
+        let (click_tx, click_rx) = mpsc::sync_channel(CLICK_QUEUE);
+        let clicks = ClickFilter {
+            queue: click_rx,
+            exclude_own_windows,
+            // SAFETY: no preconditions.
+            own_pid: unsafe { GetCurrentProcessId() },
+        };
         let sampler = std::thread::Builder::new()
             .name("bixat-cursor".into())
             .spawn({
                 let writer = writer.clone();
                 let stop = stop.clone();
-                move || sample_loop(&writer, rect, &stop)
+                move || sample_loop(&writer, rect, &stop, &clicks)
             })?;
         let mut tracker = Self {
             writer: writer.clone(),
@@ -75,7 +91,7 @@ impl CursorTracker {
             hook: None,
         };
         // Without the hook the track still has samples: not an error.
-        match start_hook(writer, rect, exclude_own_windows) {
+        match start_hook(click_tx) {
             Ok(hook) => tracker.hook = Some(hook),
             Err(e) => eprintln!("bixat_screen_recorder: no click tracking: {e}"),
         }
@@ -95,12 +111,13 @@ impl CursorTracker {
     }
 
     fn shut_down(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        // The hook first, so the sampler's last drain sees every click.
         if let Some((thread_id, thread)) = self.hook.take() {
             // SAFETY: plain message post to a thread of this process.
             let _ = unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
             let _ = thread.join();
         }
+        self.stop.store(true, Ordering::SeqCst);
         if let Some(sampler) = self.sampler.take() {
             let _ = sampler.join();
         }
@@ -162,11 +179,37 @@ fn system_cursor_kinds() -> WindowsCursorKinds {
     })
 }
 
-fn sample_loop(writer: &SharedWriter, rect: MonitorRect, stop: &AtomicBool) {
+/// The hook's click queue and what decides which clicks are written.
+struct ClickFilter {
+    queue: Receiver<RawClick>,
+    exclude_own_windows: bool,
+    own_pid: u32,
+}
+
+impl ClickFilter {
+    /// Writes the queued clicks (on the sampler thread, never in the hook).
+    fn drain(&self, writer: &SharedWriter, rect: MonitorRect) {
+        let Ok(mut w) = writer.lock() else {
+            return;
+        };
+        drain_clicks(
+            self.queue.try_iter(),
+            self.exclude_own_windows,
+            self.own_pid,
+            window_owner,
+            rect,
+            |t, x, y, b| w.click(t, x, y, b),
+        );
+    }
+}
+
+fn sample_loop(writer: &SharedWriter, rect: MonitorRect, stop: &AtomicBool, clicks: &ClickFilter) {
     per_monitor_dpi_aware();
     let kinds = system_cursor_kinds();
     let mut last_flush = host_time_now();
     while !stop.load(Ordering::SeqCst) {
+        // Clicks first: they happened before this sample.
+        clicks.drain(writer, rect);
         let now = host_time_now();
         let mut pos = POINT::default();
         let mut info = CURSORINFO {
@@ -196,23 +239,24 @@ fn sample_loop(writer: &SharedWriter, rect: MonitorRect, stop: &AtomicBool) {
             std::thread::sleep(Duration::from_secs_f64(left));
         }
     }
-}
-
-/// What the hook procedure writes to (it can't take a context pointer).
-struct HookTarget {
-    writer: SharedWriter,
-    rect: MonitorRect,
-    exclude_own_windows: bool,
-    own_pid: u32,
+    // The hook has stopped: write what it queued last.
+    clicks.drain(writer, rect);
 }
 
 thread_local! {
-    static HOOK_TARGET: RefCell<Option<HookTarget>> = const { RefCell::new(None) };
+    /// Where the hook procedure queues clicks (it can't take a context
+    /// pointer).
+    static HOOK_QUEUE: RefCell<Option<SyncSender<RawClick>>> = const { RefCell::new(None) };
 }
 
-/// The process owning the top-level window at `pt` (physical pixels; the
-/// hook thread is per-monitor DPI aware).
-fn window_owner(pt: POINT) -> Option<u32> {
+/// The process owning the top-level window at `(px, py)` (physical pixels;
+/// the sampler thread is per-monitor DPI aware). May wait on that window's
+/// thread (`WM_NCHITTEST`), so never call it in the hook.
+fn window_owner(px: f64, py: f64) -> Option<u32> {
+    let pt = POINT {
+        x: px as i32,
+        y: py as i32,
+    };
     // SAFETY: plain window queries; a missing window gives a null handle,
     // which the calls below accept and report as no owner.
     unsafe {
@@ -241,21 +285,19 @@ fn button(message: u32) -> Option<u8> {
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         if let Some(b) = button(wparam.0 as u32) {
-            let now = host_time_now();
+            // Constant time only: timestamp, read, queue (never waits).
+            let host_t = host_time_now();
             // SAFETY: for WH_MOUSE_LL with HC_ACTION, lparam points to an
             // MSLLHOOKSTRUCT valid for this call.
             let pt = unsafe { (*(lparam.0 as *const MSLLHOOKSTRUCT)).pt };
-            HOOK_TARGET.with(|target| {
-                if let Some(target) = target.borrow().as_ref() {
-                    if !keep_click(target.exclude_own_windows, target.own_pid, || {
-                        window_owner(pt)
-                    }) {
-                        return;
-                    }
-                    let (x, y) = normalize(f64::from(pt.x), f64::from(pt.y), target.rect);
-                    if let Ok(mut w) = target.writer.lock() {
-                        w.click(now, x, y, b);
-                    }
+            HOOK_QUEUE.with(|queue| {
+                if let Some(queue) = queue.borrow().as_ref() {
+                    let _ = queue.try_send(RawClick {
+                        host_t,
+                        px: f64::from(pt.x),
+                        py: f64::from(pt.y),
+                        button: b,
+                    });
                 }
             });
         }
@@ -266,24 +308,13 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
 
 /// Starts the hook thread; returns its thread id (for `WM_QUIT`) and handle
 /// once the hook is installed.
-fn start_hook(
-    writer: SharedWriter,
-    rect: MonitorRect,
-    exclude_own_windows: bool,
-) -> anyhow::Result<(u32, JoinHandle<()>)> {
+fn start_hook(clicks: SyncSender<RawClick>) -> anyhow::Result<(u32, JoinHandle<()>)> {
     let (ready_tx, ready_rx) = mpsc::channel::<Result<u32, String>>();
     let thread = std::thread::Builder::new()
         .name("bixat-clicks".into())
         .spawn(move || {
             per_monitor_dpi_aware();
-            let target = HookTarget {
-                writer,
-                rect,
-                exclude_own_windows,
-                // SAFETY: no preconditions.
-                own_pid: unsafe { GetCurrentProcessId() },
-            };
-            HOOK_TARGET.with(|t| *t.borrow_mut() = Some(target));
+            HOOK_QUEUE.with(|q| *q.borrow_mut() = Some(clicks));
             let mut msg = MSG::default();
             // SAFETY: creates this thread's message queue, so WM_QUIT posted
             // right after "ready" is not lost.
@@ -310,7 +341,7 @@ fn start_hook(
             while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {}
             // SAFETY: the hook installed above.
             let _ = unsafe { UnhookWindowsHookEx(hook) };
-            HOOK_TARGET.with(|t| *t.borrow_mut() = None);
+            HOOK_QUEUE.with(|q| *q.borrow_mut() = None);
         })?;
     match ready_rx.recv() {
         Ok(Ok(thread_id)) => Ok((thread_id, thread)),

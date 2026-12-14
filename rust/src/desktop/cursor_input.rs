@@ -102,6 +102,38 @@ pub(crate) fn keep_click(
     !exclude_own_windows || owner_at_click() != Some(own_pid)
 }
 
+/// A click as the Windows mouse hook saw it: its time and position in
+/// pointer pixels. The hook only queues these; [`drain_clicks`] decides
+/// and writes them off the hook.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RawClick {
+    pub host_t: f64,
+    pub px: f64,
+    pub py: f64,
+    pub button: u8,
+}
+
+/// Writes queued clicks in order with their own times, normalized to
+/// `monitor`, skipping those [`keep_click`] rejects. `owner_at(px, py)` is
+/// the process owning the top-level window there.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn drain_clicks(
+    clicks: impl IntoIterator<Item = RawClick>,
+    exclude_own_windows: bool,
+    own_pid: u32,
+    mut owner_at: impl FnMut(f64, f64) -> Option<u32>,
+    monitor: MonitorRect,
+    mut write: impl FnMut(f64, f64, f64, u8),
+) {
+    for c in clicks {
+        if keep_click(exclude_own_windows, own_pid, || owner_at(c.px, c.py)) {
+            let (x, y) = normalize(c.px, c.py, monitor);
+            write(c.host_t, x, y, c.button);
+        }
+    }
+}
+
 /// An X button number as the track's `b`: 0 left, 1 right, 2 middle.
 /// Buttons 4–7 are the wheel and 8/9 the side buttons: `None`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -203,6 +235,44 @@ mod tests {
         assert!(keep_click(true, 7, || Some(8)));
         // No window under the click (or no owner): kept.
         assert!(keep_click(true, 7, || None));
+    }
+
+    #[test]
+    fn queued_clicks_keep_their_times_and_order_and_own_ones_drop() {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<RawClick>(8);
+        let click = |host_t, px, py, button| RawClick {
+            host_t,
+            px,
+            py,
+            button,
+        };
+        tx.try_send(click(10.001, 1920.0, 0.0, 0)).unwrap();
+        tx.try_send(click(10.002, 2000.0, 100.0, 1)).unwrap(); // on our window
+        tx.try_send(click(10.003, 2880.0, 540.0, 2)).unwrap();
+        let monitor = rect(1920.0, 0.0, 1920.0, 1080.0);
+        // This process (pid 7) owns the window at (2000, 100).
+        let owner = |px: f64, py: f64| Some(if (px, py) == (2000.0, 100.0) { 7 } else { 9 });
+
+        let mut written = Vec::new();
+        drain_clicks(rx.try_iter(), true, 7, owner, monitor, |t, x, y, b| {
+            written.push((t, x, y, b))
+        });
+        assert_eq!(written, [(10.001, 0.0, 0.0, 0), (10.003, 0.5, 0.5, 2)]);
+
+        // Without exclusion every click is written.
+        tx.try_send(click(11.0, 2000.0, 100.0, 1)).unwrap();
+        let mut written = Vec::new();
+        drain_clicks(
+            rx.try_iter(),
+            false,
+            7,
+            |_, _| panic!("no lookup needed"),
+            monitor,
+            |t, x, y, b| written.push((t, x, y, b)),
+        );
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].0, 11.0);
+        assert_eq!(written[0].3, 1);
     }
 
     #[test]
