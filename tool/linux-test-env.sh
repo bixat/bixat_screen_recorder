@@ -21,4 +21,6 @@ fi
 
 # -noreset: Xvfb otherwise resets when its last client disconnects, and a
 # connection made during the reset fails ("Connection reset by peer").
+# BIXAT_TEST_XVFB lets tests/linux_smoke.rs add a virtual XRandR monitor.
+export BIXAT_TEST_XVFB=1
 exec xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" "$@"

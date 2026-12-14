@@ -163,29 +163,71 @@ fn title_size(title: &str) -> (u32, u32) {
     (w.parse().unwrap(), h.parse().unwrap())
 }
 
+/// A virtual XRandR monitor (`xrandr --setmonitor`), removed on drop. Only
+/// added on the test X server (tool/linux-test-env.sh sets
+/// `BIXAT_TEST_XVFB`): it would change a real desktop's monitor layout.
+struct VirtualMonitor(&'static str);
+
+impl VirtualMonitor {
+    fn add(name: &'static str, geometry: &str) -> Self {
+        // Xvfb's single output ("screen") has no primary flag; a real
+        // desktop has one, and get_displays puts it first.
+        let primary = std::process::Command::new("xrandr")
+            .args(["--output", "screen", "--primary"])
+            .status()
+            .expect("run xrandr (install x11-xserver-utils)");
+        assert!(primary.success(), "xrandr --primary failed");
+        let status = std::process::Command::new("xrandr")
+            .args(["--setmonitor", name, geometry, "none"])
+            .status()
+            .expect("run xrandr (install x11-xserver-utils)");
+        assert!(status.success(), "xrandr --setmonitor failed");
+        VirtualMonitor(name)
+    }
+}
+
+impl Drop for VirtualMonitor {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("xrandr")
+            .args(["--delmonitor", self.0])
+            .status();
+    }
+}
+
 #[test]
 fn second_monitor_geometry_is_cropped() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if !supported() {
         return;
     }
+    // A 640x480 monitor at a non-zero offset (+640+120) of the 1920x1080
+    // test screen. Xvfb needs -noreset to keep it after xrandr exits.
+    let _monitor = std::env::var_os("BIXAT_TEST_XVFB")
+        .map(|_| VirtualMonitor::add("BIXAT-2", "640/170x480/127+640+120"));
     let displays = get_displays();
-    if displays.len() < 2 {
-        // Xvfb has one RandR monitor, and `xrandr --setmonitor` doesn't add
-        // any there; the crop math is unit-tested in desktop/linux/x11.rs.
-        println!("SKIPPED: only {} XRandR monitor(s)", displays.len());
+    let Some(second) = displays.iter().find(|d| title_size(&d.title) == (640, 480)) else {
+        // Only on a real desktop: under linux-test-env.sh the monitor exists.
+        assert!(
+            std::env::var_os("BIXAT_TEST_XVFB").is_none(),
+            "the virtual monitor is missing: {displays:?}"
+        );
+        println!("SKIPPED: no 640x480 monitor (run under tool/linux-test-env.sh)");
         return;
-    }
-    let (w, h) = title_size(&displays[1].title);
+    };
+    assert_ne!(
+        second.id, 0,
+        "the primary display stays first: {displays:?}"
+    );
     let mut c = config("second", AudioMode::None);
-    c.display_id = Some(displays[1].id);
+    c.display_id = Some(second.id);
     c.max_resolution = None;
     let Some((r, _)) = record_for(c, 1.0) else {
         return;
     };
-    assert_eq!((r.width, r.height), (w & !1, h & !1));
+    assert_eq!((r.width, r.height), (640, 480));
     let p = probe(&r.path);
-    assert_eq!((p.width, p.height), (w & !1, h & !1));
+    assert_eq!((p.width, p.height), (640, 480));
+    assert!(p.seconds > 0.5, "file duration {}", p.seconds);
     let _ = std::fs::remove_file(&r.path);
 }
 

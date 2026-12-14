@@ -124,6 +124,7 @@ docker run --rm --init ... bixat-linux-dev bash -lc '... && cd /work/rust \
   && ../tool/linux-test-env.sh cargo test -- --nocapture'
 ```
 
-Xvfb has a single XRandR monitor and ignores `xrandr --setmonitor`, so
-`second_monitor_geometry_is_cropped` skips there; the monitor order and
-crop are unit-tested in `src/desktop/linux/x11.rs`.
+Xvfb has a single XRandR output. `second_monitor_geometry_is_cropped` adds a
+640x480 monitor at +640+120 with `xrandr --setmonitor` (only when
+`BIXAT_TEST_XVFB` is set, as the script does) and records it. That needs
+`-noreset`: without it the monitor is gone as soon as xrandr disconnects.

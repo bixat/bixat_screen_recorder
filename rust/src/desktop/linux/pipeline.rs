@@ -129,38 +129,60 @@ fn make(factory: &str) -> anyhow::Result<gst::Element> {
         .map_err(|_| anyhow::anyhow!("cannot create {factory}"))
 }
 
+/// Sets `property` from a string when the element has it. An enum value the
+/// element doesn't offer (VA encoders list only the rate controls the
+/// driver supports) is skipped with a warning instead of panicking.
 fn set_if_present(element: &gst::Element, property: &str, value: &str) {
-    if element.find_property(property).is_some() {
-        element.set_property_from_str(property, value);
+    let Some(pspec) = element.find_property(property) else {
+        return;
+    };
+    if let Some(class) = gst::glib::EnumClass::with_type(pspec.value_type()) {
+        if class.value_by_nick(value).is_none() {
+            eprintln!(
+                "bixat_screen_recorder: {} has no {property}={value}; keeping its default",
+                element.name()
+            );
+            return;
+        }
+    }
+    element.set_property_from_str(property, value);
+}
+
+/// Property settings for encoder `name`: `kbps` and a keyframe every 2 s.
+fn encoder_settings(name: &str, kbps: u32, fps: u32) -> Vec<(&'static str, String)> {
+    let gop = (fps * 2).to_string();
+    match name {
+        "x264enc" => vec![
+            ("bitrate", kbps.to_string()),
+            ("speed-preset", "veryfast".into()),
+            // No lookahead: frames leave the encoder at once, so short
+            // recordings and EOS don't wait on a frame queue.
+            ("tune", "zerolatency".into()),
+            ("key-int-max", gop),
+        ],
+        "openh264enc" => vec![("bitrate", (kbps * 1000).to_string()), ("gop-size", gop)],
+        // VA encoders default to constant QP, which ignores `bitrate`.
+        // CBR is the rate control VA drivers support most widely. Set
+        // before the bitrate.
+        "vah264enc" => vec![
+            ("rate-control", "cbr".into()),
+            ("bitrate", kbps.to_string()),
+            ("key-int-max", gop),
+        ],
+        "vaapih264enc" => vec![
+            ("rate-control", "cbr".into()),
+            ("bitrate", kbps.to_string()),
+            ("keyframe-period", gop),
+        ],
+        _ => Vec::new(),
     }
 }
 
-/// The encoder element, set to `kbps` and a keyframe every 2 s.
+/// The encoder element, configured by [`encoder_settings`].
 fn encoder(name: &str, kbps: u32, fps: u32) -> anyhow::Result<gst::Element> {
     let enc = make(name)?;
-    let gop = (fps * 2).to_string();
-    match name {
-        "x264enc" => {
-            set_if_present(&enc, "bitrate", &kbps.to_string());
-            set_if_present(&enc, "speed-preset", "veryfast");
-            // No lookahead: frames leave the encoder at once, so short
-            // recordings and EOS don't wait on a frame queue.
-            set_if_present(&enc, "tune", "zerolatency");
-            set_if_present(&enc, "key-int-max", &gop);
-        }
-        "openh264enc" => {
-            set_if_present(&enc, "bitrate", &(kbps * 1000).to_string());
-            set_if_present(&enc, "gop-size", &gop);
-        }
-        "vah264enc" => {
-            set_if_present(&enc, "bitrate", &kbps.to_string());
-            set_if_present(&enc, "key-int-max", &gop);
-        }
-        "vaapih264enc" => {
-            set_if_present(&enc, "bitrate", &kbps.to_string());
-            set_if_present(&enc, "keyframe-period", &gop);
-        }
-        _ => {}
+    for (property, value) in encoder_settings(name, kbps, fps) {
+        set_if_present(&enc, property, &value);
     }
     Ok(enc)
 }
@@ -629,4 +651,108 @@ fn copy_streams(from: &str, to: &str) -> anyhow::Result<()> {
         };
     let _ = pipeline.set_state(gst::State::Null);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The nick of an enum property, e.g. "cbr".
+    fn enum_nick(element: &gst::Element, property: &str) -> String {
+        let value = element.property_value(property);
+        let (_, v) = gst::glib::EnumValue::from_value(&value).expect("an enum property");
+        v.nick().to_string()
+    }
+
+    /// The configured encoder, or `None` (printed) when it isn't installed.
+    fn configured(name: &str) -> Option<gst::Element> {
+        init().unwrap();
+        if !available(name) {
+            println!("SKIPPED: {name} is not in the GStreamer registry");
+            return None;
+        }
+        Some(encoder(name, 5000, 30).unwrap())
+    }
+
+    fn setting(name: &str, property: &str) -> Option<String> {
+        encoder_settings(name, 5000, 30)
+            .into_iter()
+            .find(|(p, _)| *p == property)
+            .map(|(_, v)| v)
+    }
+
+    // VA encoders default to constant QP, which ignores `bitrate`.
+    #[test]
+    fn va_encoders_set_a_bitrate_rate_control() {
+        for name in ["vah264enc", "vaapih264enc"] {
+            assert_eq!(
+                setting(name, "rate-control").as_deref(),
+                Some("cbr"),
+                "{name}"
+            );
+            assert_eq!(setting(name, "bitrate").as_deref(), Some("5000"), "{name}");
+        }
+    }
+
+    #[test]
+    fn rate_control_is_set_before_bitrate() {
+        // Some encoders clamp or ignore bitrate set while in CQP mode.
+        for name in ["vah264enc", "vaapih264enc"] {
+            let order: Vec<_> = encoder_settings(name, 5000, 30)
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect();
+            let rc = order.iter().position(|p| *p == "rate-control");
+            let br = order.iter().position(|p| *p == "bitrate");
+            assert!(rc.is_some() && rc < br, "{name}: {order:?}");
+        }
+    }
+
+    #[test]
+    fn vah264enc_uses_bitrate_rate_control() {
+        let Some(enc) = configured("vah264enc") else {
+            return;
+        };
+        assert_eq!(enum_nick(&enc, "rate-control"), "cbr");
+        assert_eq!(enc.property::<u32>("bitrate"), 5000);
+        assert_eq!(enc.property::<u32>("key-int-max"), 60);
+    }
+
+    #[test]
+    fn vaapih264enc_uses_bitrate_rate_control() {
+        let Some(enc) = configured("vaapih264enc") else {
+            return;
+        };
+        assert_eq!(enum_nick(&enc, "rate-control"), "cbr");
+        assert_eq!(enc.property::<u32>("bitrate"), 5000);
+        assert_eq!(enc.property::<u32>("keyframe-period"), 60);
+    }
+
+    #[test]
+    fn x264enc_gets_bitrate_and_gop() {
+        let Some(enc) = configured("x264enc") else {
+            return;
+        };
+        assert_eq!(enc.property::<u32>("bitrate"), 5000);
+        assert_eq!(enc.property::<u32>("key-int-max"), 60);
+        assert_eq!(enum_nick(&enc, "speed-preset"), "veryfast");
+    }
+
+    #[test]
+    fn unknown_enum_value_is_skipped() {
+        let Some(enc) = configured("x264enc") else {
+            return;
+        };
+        set_if_present(&enc, "speed-preset", "no-such-preset");
+        assert_eq!(enum_nick(&enc, "speed-preset"), "veryfast");
+    }
+
+    #[test]
+    fn openh264enc_gets_bitrate_in_bits() {
+        let Some(enc) = configured("openh264enc") else {
+            return;
+        };
+        assert_eq!(enc.property::<u32>("bitrate"), 5_000_000);
+        assert_eq!(enc.property::<u32>("gop-size"), 60);
+    }
 }
