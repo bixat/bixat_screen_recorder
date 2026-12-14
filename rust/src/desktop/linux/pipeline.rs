@@ -101,6 +101,9 @@ struct FrameTimes {
     first: Mutex<Option<(u64, f64)>>,
     /// Running time (ns) of the end of the last buffer.
     last_end: AtomicU64,
+    /// `CLOCK_MONOTONIC` seconds (f64 bits) when the recorder handled the
+    /// stop request and sent EOS; 0 until then.
+    stop_host: AtomicU64,
     /// Audio sources that have not produced a buffer yet. Video is dropped
     /// until this is 0: the muxer writes its (fragmented) header once, so
     /// every track needs caps by then, and Pulse can take seconds to start.
@@ -527,6 +530,9 @@ impl Recorder {
                     if a.structure().is_some_and(|s| s.name() == STOP) =>
                 {
                     if ending.is_none() {
+                        self.times
+                            .stop_host
+                            .store(super::host_time_now().to_bits(), Ordering::SeqCst);
                         ending = Some(Ending::Stopped);
                         deadline = Some(Instant::now() + EOS_TIMEOUT);
                         self.pipeline.send_event(gst::event::Eos::new());
@@ -550,6 +556,16 @@ impl Recorder {
     /// `CLOCK_MONOTONIC` seconds of the first frame.
     pub(crate) fn first_frame_host_time(&self) -> Option<f64> {
         self.times.first.lock().ok().and_then(|f| f.map(|(_, h)| h))
+    }
+
+    /// `CLOCK_MONOTONIC` seconds when the recorder acted on the stop request
+    /// (the moment the recording's end is decided), for tests.
+    #[cfg(test)]
+    pub(crate) fn stop_host_time(&self) -> Option<f64> {
+        match self.times.stop_host.load(Ordering::SeqCst) {
+            0 => None,
+            bits => Some(f64::from_bits(bits)),
+        }
     }
 
     /// From the first frame to the end of the last one.

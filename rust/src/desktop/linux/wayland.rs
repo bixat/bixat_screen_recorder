@@ -554,6 +554,15 @@ mod tests {
         }
     }
 
+    /// Recordings whose timing is checked run one at a time: the pusher
+    /// thread's wake-ups are what the durations depend on, and parallel
+    /// recordings (each encoding with x264) delay them.
+    static TIMING: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        TIMING.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Records the test source (pw_test_source.rs) through `record`.
     fn record_test_source(
         name: &str,
@@ -588,6 +597,7 @@ mod tests {
 
     #[test]
     fn records_a_pipewire_stream_with_its_cursor_track() {
+        let _serial = serial();
         let Some((config, recorder, capture, _source)) = record_test_source("record", false) else {
             return;
         };
@@ -637,6 +647,7 @@ mod tests {
 
     #[test]
     fn damage_only_screen_starts_and_is_recorded_to_the_end() {
+        let _serial = serial();
         // One frame when the stream starts (before the pipeline plays),
         // then nothing until `send_frame`, like an idle desktop.
         let Some((config, recorder, capture, source)) = record_test_source("idle", true) else {
@@ -646,17 +657,25 @@ mod tests {
         assert!(!capture.ended_by_system(), "an idle screen is not the end");
         source.send_frame();
         std::thread::sleep(Duration::from_millis(1000));
-        let stopped = crate::desktop::linux::host_time_now();
         recorder.request_stop();
         recorder.run().unwrap();
         assert!(!capture.ended_by_system());
         capture.close();
         pipeline::remux_to_mp4(&config.output_path).unwrap();
 
+        // The span is measured on the recorder's own clock: from its first
+        // frame to the moment it handled the stop request. Timing the call
+        // from outside also counts however long the bus thread took to get
+        // scheduled, which varies with machine load.
         let first = recorder.first_frame_host_time().unwrap();
+        let stopped = recorder.stop_host_time().unwrap();
         let expected = (stopped - first) * 1000.0;
-        // One frame interval at 30 fps, plus scheduling slack.
-        let tolerance = 1000.0 / f64::from(config.fps) + 5.0;
+        // The last buffer starts at most one interval before the stop and
+        // lasts one interval (so the end is within one interval of the
+        // stop), and the pusher only wakes every half interval; the margin
+        // covers it being scheduled late, which `TIMING` keeps rare.
+        let interval = 1000.0 / f64::from(config.fps);
+        let tolerance = interval + interval / 2.0 + 15.0;
         let duration = recorder.duration_ms() as f64;
         assert!(
             (duration - expected).abs() <= tolerance,
@@ -697,6 +716,7 @@ mod tests {
 
     #[test]
     fn the_last_frame_of_a_burst_is_the_one_repeated() {
+        let _serial = serial();
         let Some((config, recorder, capture, source)) = record_test_source("burst", true) else {
             return;
         };
@@ -718,6 +738,7 @@ mod tests {
 
     #[test]
     fn only_the_system_ends_the_recording() {
+        let _serial = serial();
         let Some((config, recorder, capture, source)) = record_test_source("gone", false) else {
             return;
         };

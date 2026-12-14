@@ -1,3 +1,29 @@
+## 0.4.0
+
+* **Windows and Linux are supported.** Windows 10 2004+ records with
+  Windows.Graphics.Capture and Media Foundation; Linux records X11 with
+  GStreamer and Wayland through the ScreenCast portal and PipeWire (Ubuntu
+  22.04+ / Debian 12+). The Rust backend (built by cargokit) handles video,
+  microphone and system audio, and `isSupported()` is true there. The Linux
+  runtime packages are listed in the README.
+* `RecordingOptions.cursorTrackPath` (macOS, Windows, Linux): writes the
+  cursor (120 Hz samples with shape) and clicks to a newline-delimited JSON
+  file while recording. `RecordedVideo.cursorEmbedded` says when the cursor is
+  drawn into the video instead.
+* `RecordedVideo.firstFrameHostTime` is now set on all desktop platforms
+  (macOS, Windows, Linux), not only macOS.
+* `RecordingOptions.excludeThisApp` also works on Windows. It is ignored on
+  Linux (X11 can't exclude a window; the Wayland portal has its own picker).
+* `BixatScreenRecorder.onCaptureEnded` (Windows, Linux): the OS ended the
+  capture (Wayland "Stop sharing", display unplugged).
+* New `ScreenRecorderException` code `encoder_missing` (Linux: a GStreamer
+  plugin is missing); `not_recording` is documented.
+* New runtime dependency `freezed_annotation`, pulled in by the
+  flutter_rust_bridge generated bindings (a plain Dart package; no action
+  needed in your app).
+* The example app builds for Windows and Linux and explains the Wayland
+  behavior.
+
 ## 0.3.0
 
 * macOS: `RecordingOptions.excludeThisApp` leaves this app's windows (and

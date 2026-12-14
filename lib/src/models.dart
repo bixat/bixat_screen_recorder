@@ -85,10 +85,14 @@ class RecordingOptions {
   ///   voice-processing I/O (WebRTC/Agora calls).
   final bool onlyThisApp;
 
-  /// **macOS only** (ignored elsewhere): excludes this app's windows and
-  /// audio from the capture, e.g. a countdown or stop-control overlay.
-  /// Ignored when [onlyThisApp] is true. If this app has no window yet, the
-  /// whole display is captured as usual.
+  /// **macOS and Windows** (ignored elsewhere): excludes this app's windows
+  /// from the capture, e.g. a countdown or stop-control overlay; on macOS
+  /// also this app's audio. Ignored when [onlyThisApp] is true. If this app
+  /// has no window yet, the whole display is captured as usual.
+  ///
+  /// Linux: ignored, X11 can't leave a window out of a screen capture (hide
+  /// your overlay windows instead) and the Wayland portal shows its own
+  /// picker.
   final bool excludeThisApp;
 
   /// **Web only** (ignored elsewhere): receives the recording in pieces
@@ -192,11 +196,12 @@ class RecordedVideo {
   /// was requested, e.g. on web when the user didn't tick "share audio".
   final bool hasAudio;
 
-  /// **macOS only** (`null` elsewhere): when the video's first frame was
-  /// captured, in seconds on the host clock (`mach_absolute_time`, the same
-  /// clock as `CACurrentMediaTime()` and `ProcessInfo.systemUptime`).
-  /// Video time 0 is this moment, so subtracting it lines up events you
-  /// timestamped on that clock (cursor, clicks, keys) with the video.
+  /// **Desktop only** (`null` on mobile and web): when the video's first
+  /// frame was captured, in seconds on the platform's monotonic host clock:
+  /// macOS `mach_absolute_time` (same as `CACurrentMediaTime()`), Windows
+  /// `QueryPerformanceCounter`, Linux `CLOCK_MONOTONIC`. Video time 0 is
+  /// this moment, so subtracting it lines up events you timestamped on that
+  /// clock (cursor, clicks, keys) with the video.
   final double? firstFrameHostTime;
 
   /// **Desktop only** (false elsewhere): the cursor is drawn into the
