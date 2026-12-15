@@ -16,12 +16,8 @@
 build/
 **/doc/api/
 
-# Not shipped in this release: the Windows/Linux Rust backend.
-/rust/
-/cargokit/
-/linux/
-/windows/
-/flutter_rust_bridge.yaml
+# Rust build output (the Windows/Linux backend itself ships).
+/rust/target/
 
 # Development only.
 /.github/

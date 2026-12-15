@@ -30,7 +30,7 @@ or in `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  bixat_screen_recorder: ^0.4.0
+  bixat_screen_recorder: ^0.4.1
 ```
 
 Then follow [Platform setup](#platform-setup) for each platform you ship.
