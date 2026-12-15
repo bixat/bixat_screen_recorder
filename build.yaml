@@ -1,0 +1,15 @@
+# build_runner (run by flutter_rust_bridge_codegen for freezed) only needs
+# lib/. Without this it walks example/'s recursive plugin symlinks.
+targets:
+  $default:
+    sources:
+      - lib/**
+      - $package$
+      - pubspec.yaml
+    builders:
+      freezed:
+        options:
+          # freezed 4's copyWith for flutter_rust_bridge's single-variant
+          # unions (with a private `._()` constructor) does not compile, and
+          # nothing here needs it.
+          copy_with: false

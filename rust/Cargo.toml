@@ -4,19 +4,75 @@ version = "0.1.0"
 edition = "2021"
 
 [lib]
-crate-type = ["cdylib", "staticlib"]
+# `rlib` lets the integration tests in tests/ link the crate.
+crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 flutter_rust_bridge = "=2.12.0"
 anyhow = "1"
 
-# Screen capture + encoding only exist on desktop. Android, iOS and web use
-# native platform APIs instead (see android/, ios/ and lib/src/web/).
-[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
-scap = "0.0.8"
-openh264 = "0.9"
-mp4 = "0.14"
-bytes = "1"
+# The recorder backends only exist on Windows and Linux. macOS, iOS and
+# Android record through the method channel; web uses MediaRecorder.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.61", features = [
+  # Windows.Graphics.Capture on Direct3D 11
+  "Foundation",
+  "Foundation_Metadata",
+  "Graphics",
+  "Graphics_Capture",
+  "Graphics_DirectX",
+  "Graphics_DirectX_Direct3D11",
+  "Win32_Foundation",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_System_WinRT",
+  "Win32_System_WinRT_Direct3D11",
+  "Win32_System_WinRT_Graphics_Capture",
+  # Media Foundation (H.264 + AAC in MP4) and WASAPI
+  "Win32_Media_Audio",
+  "Win32_Media_MediaFoundation",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+  # OS version, DLL probing, clock, windows of this process
+  "Wdk_System_SystemServices",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Performance",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
+  # Cursor track: per-monitor DPI positions
+  "Win32_UI_HiDpi",
+] }
 
-[build-dependencies]
-cc = "1.0"
+# GStreamer 1.20+ (Ubuntu 22.04) and its plugins come from the distro.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+gstreamer = "0.24"
+gstreamer-app = "0.24"
+# xinput + xfixes: clicks and cursor names for the cursor track.
+x11rb = { version = "0.13", features = ["randr", "xinput", "xfixes"] }
+# Wayland: the ScreenCast portal (D-Bus) hands out a PipeWire stream, read
+# through libpipewire loaded at run time (pw_stream.rs, not the pipewire
+# crate: see doc/build-notes.md).
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+futures-util = { version = "0.3", default-features = false }
+
+# tests/linux_smoke.rs reads the recorded MP4 back with GStreamer.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gstreamer-pbutils = "0.24"
+
+# tests/windows_smoke.rs reads the recorded MP4 back with Media Foundation
+# and clicks with SendInput.
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = { version = "0.61", features = [
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_Media_MediaFoundation",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+] }

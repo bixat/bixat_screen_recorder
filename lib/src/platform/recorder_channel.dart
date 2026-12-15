@@ -70,6 +70,7 @@ class ChannelRecorder extends RecorderPlatform {
       height: (r['height'] as num?)?.toInt(),
       hasAudio: r['hasAudio'] as bool? ?? false,
       firstFrameHostTime: (r['firstFrameHostTime'] as num?)?.toDouble(),
+      cursorEmbedded: r['cursorEmbedded'] as bool? ?? false,
     );
   }
 }

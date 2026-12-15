@@ -5,26 +5,26 @@
 
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
+import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
+part 'recorder.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_receiver_is_total_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+
+/// Registers the stream that receives [`CaptureEvent`]s. A new call replaces
+/// the previous stream.
+Stream<CaptureEvent> captureEvents() =>
+    RustLib.instance.api.crateApiRecorderCaptureEvents();
 
 /// Whether screen capture works on this OS (and OS version).
 Future<bool> isSupported() =>
     RustLib.instance.api.crateApiRecorderIsSupported();
 
-Future<bool> hasPermission() =>
-    RustLib.instance.api.crateApiRecorderHasPermission();
-
-/// Shows the OS permission prompt if needed. On macOS the user usually has to
-/// restart the app after granting Screen Recording access.
-Future<bool> requestPermission() =>
-    RustLib.instance.api.crateApiRecorderRequestPermission();
+/// Audio modes this machine can record. Always contains [`AudioMode::None`].
+Future<List<AudioMode>> supportedAudio() =>
+    RustLib.instance.api.crateApiRecorderSupportedAudio();
 
 Future<List<DisplayInfo>> getDisplays() =>
     RustLib.instance.api.crateApiRecorderGetDisplays();
-
-Future<bool> isRecording() =>
-    RustLib.instance.api.crateApiRecorderIsRecording();
 
 Future<void> startRecording({required RecordingConfig config}) =>
     RustLib.instance.api.crateApiRecorderStartRecording(config: config);
@@ -32,6 +32,37 @@ Future<void> startRecording({required RecordingConfig config}) =>
 /// Stops the recording, finalizes the MP4 and returns its details.
 Future<RecordingResult> stopRecording() =>
     RustLib.instance.api.crateApiRecorderStopRecording();
+
+/// Seconds on the clock used for `first_frame_host_time`: QueryPerformanceCounter
+/// on Windows, `CLOCK_MONOTONIC` on Linux. 0 on other OSes.
+Future<double> hostTimeNow() =>
+    RustLib.instance.api.crateApiRecorderHostTimeNow();
+
+/// Which audio to record alongside the video.
+enum AudioMode {
+  none,
+
+  /// What the computer plays (loopback / the default sink's monitor).
+  system,
+
+  /// The default microphone.
+  mic,
+
+  /// System audio and microphone mixed into one track.
+  both,
+  ;
+}
+
+@freezed
+sealed class CaptureEvent with _$CaptureEvent {
+  const CaptureEvent._();
+
+  /// The OS ended the capture (Wayland "Stop sharing", display unplugged).
+  /// The recording is finalized as if `stop_recording` had been called.
+  const factory CaptureEvent.ended({
+    required String reason,
+  }) = CaptureEvent_Ended;
+}
 
 class DisplayInfo {
   final int id;
@@ -59,10 +90,10 @@ class RecordingConfig {
   /// Absolute path of the `.mp4` file to write.
   final String outputPath;
 
-  /// Target frames per second (frames are only produced when the screen changes).
+  /// Target frames per second.
   final int fps;
 
-  /// Display to capture; `None` captures the main display.
+  /// Display to capture; `None` captures the primary display.
   final int? displayId;
   final bool showCursor;
 
@@ -72,6 +103,16 @@ class RecordingConfig {
 
   /// H.264 bitrate. `None` picks one from the resolution and fps.
   final int? bitrateKbps;
+  final AudioMode audio;
+
+  /// Keep this app's windows out of the video (Windows only; not possible
+  /// on X11, and Wayland's portal lets the user pick what to share).
+  final bool excludeThisApp;
+
+  /// Where to write the cursor track (NDJSON, see `desktop::cursor_track`):
+  /// pointer samples at 120 Hz and clicks on Windows and X11, the cursor
+  /// metadata on Wayland. `None` tracks nothing.
+  final String? cursorTrackPath;
 
   const RecordingConfig({
     required this.outputPath,
@@ -80,6 +121,9 @@ class RecordingConfig {
     required this.showCursor,
     this.maxResolution,
     this.bitrateKbps,
+    required this.audio,
+    required this.excludeThisApp,
+    this.cursorTrackPath,
   });
 
   @override
@@ -89,7 +133,10 @@ class RecordingConfig {
       displayId.hashCode ^
       showCursor.hashCode ^
       maxResolution.hashCode ^
-      bitrateKbps.hashCode;
+      bitrateKbps.hashCode ^
+      audio.hashCode ^
+      excludeThisApp.hashCode ^
+      cursorTrackPath.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -101,31 +148,47 @@ class RecordingConfig {
           displayId == other.displayId &&
           showCursor == other.showCursor &&
           maxResolution == other.maxResolution &&
-          bitrateKbps == other.bitrateKbps;
+          bitrateKbps == other.bitrateKbps &&
+          audio == other.audio &&
+          excludeThisApp == other.excludeThisApp &&
+          cursorTrackPath == other.cursorTrackPath;
 }
 
 class RecordingResult {
   final String path;
   final BigInt durationMs;
-  final BigInt frameCount;
   final int width;
   final int height;
+  final bool hasAudio;
+
+  /// When the first frame was captured, in seconds on the same clock as
+  /// [`host_time_now`].
+  final double? firstFrameHostTime;
+
+  /// The cursor is drawn into the video (`show_cursor`, or Wayland
+  /// without cursor metadata). On Wayland the cursor track then has no
+  /// samples; Windows and X11 write it either way.
+  final bool cursorEmbedded;
 
   const RecordingResult({
     required this.path,
     required this.durationMs,
-    required this.frameCount,
     required this.width,
     required this.height,
+    required this.hasAudio,
+    this.firstFrameHostTime,
+    required this.cursorEmbedded,
   });
 
   @override
   int get hashCode =>
       path.hashCode ^
       durationMs.hashCode ^
-      frameCount.hashCode ^
       width.hashCode ^
-      height.hashCode;
+      height.hashCode ^
+      hasAudio.hashCode ^
+      firstFrameHostTime.hashCode ^
+      cursorEmbedded.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -134,7 +197,9 @@ class RecordingResult {
           runtimeType == other.runtimeType &&
           path == other.path &&
           durationMs == other.durationMs &&
-          frameCount == other.frameCount &&
           width == other.width &&
-          height == other.height;
+          height == other.height &&
+          hasAudio == other.hasAudio &&
+          firstFrameHostTime == other.firstFrameHostTime &&
+          cursorEmbedded == other.cursorEmbedded;
 }

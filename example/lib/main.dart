@@ -43,6 +43,9 @@ class _RecorderPageState extends State<RecorderPage> {
   static bool get _isMacOS =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
 
+  static bool get _isLinux =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
+
   bool _busy = false;
   bool _recording = false;
   Duration _elapsed = Duration.zero;
@@ -143,6 +146,17 @@ class _RecorderPageState extends State<RecorderPage> {
         children: [
           Text('Platform: ${kIsWeb ? 'web' : defaultTargetPlatform.name}'
               ' · supported: ${_supported ?? '…'}'),
+          if (_isLinux)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text(
+                'On Wayland the system asks which screen to share, and the '
+                'cursor comes from the capture stream: zooms follow cursor '
+                'pauses, not clicks. On X11 hide this window before '
+                'recording (it cannot be left out of the capture).',
+                style: TextStyle(fontStyle: FontStyle.italic),
+              ),
+            ),
           const SizedBox(height: 12),
           if (_displays.isNotEmpty)
             DropdownButtonFormField<int>(
@@ -243,6 +257,17 @@ class _RecorderPageState extends State<RecorderPage> {
               '${_fmt(last.duration)} · audio: ${last.hasAudio ? 'yes' : 'no'}'
               '${last.bytes != null ? ' · ${(last.bytes!.length / 1024).round()} KB' : ''}',
             ),
+            if (last.cursorEmbedded && !kIsWeb)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text(
+                  'The cursor is filmed into this video, so its cursor track '
+                  'has no samples and a zoom editor can only follow pauses. '
+                  'This is how Wayland recordings work when the compositor '
+                  'sends no separate cursor data.',
+                  style: TextStyle(fontStyle: FontStyle.italic),
+                ),
+              ),
             const SizedBox(height: 12),
             if (last.path != null || last.url != null)
               AspectRatio(

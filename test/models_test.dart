@@ -99,6 +99,16 @@ void main() {
     expect(const RecordingOptions().toMap()['excludeThisApp'], isFalse);
   });
 
+  test('toMap sends cursorTrackPath (macOS writes the track)', () {
+    expect(
+        const RecordingOptions(cursorTrackPath: '/tmp/p/cursor.ndjson')
+            .toMap()['cursorTrackPath'],
+        '/tmp/p/cursor.ndjson');
+    final none = const RecordingOptions().toMap();
+    expect(none.containsKey('cursorTrackPath'), isTrue);
+    expect(none['cursorTrackPath'], isNull);
+  });
+
   test('native platforms ignore the web options', () async {
     final chunks = <Uint8List>[];
     calls.clear();
@@ -132,5 +142,25 @@ void main() {
     stopResult = {'path': '/tmp/x.mp4', 'durationMs': 1000};
     await BixatScreenRecorder.start(const RecordingOptions());
     expect((await BixatScreenRecorder.stop()).firstFrameHostTime, isNull);
+  }, skip: Platform.isMacOS ? false : 'needs a macOS host');
+
+  test('start() sends cursorTrackPath and stop() maps cursorEmbedded (macOS)',
+      () async {
+    calls.clear();
+    stopResult = {
+      'path': '/tmp/x.mp4',
+      'durationMs': 1000,
+      'cursorEmbedded': true,
+    };
+    await BixatScreenRecorder.start(
+        const RecordingOptions(cursorTrackPath: '/tmp/p/cursor.ndjson'));
+    final video = await BixatScreenRecorder.stop();
+    final start = calls.firstWhere((c) => c.method == 'start');
+    expect((start.arguments as Map)['cursorTrackPath'], '/tmp/p/cursor.ndjson');
+    expect(video.cursorEmbedded, isTrue);
+
+    stopResult = {'path': '/tmp/x.mp4', 'durationMs': 1000};
+    await BixatScreenRecorder.start(const RecordingOptions());
+    expect((await BixatScreenRecorder.stop()).cursorEmbedded, isFalse);
   }, skip: Platform.isMacOS ? false : 'needs a macOS host');
 }

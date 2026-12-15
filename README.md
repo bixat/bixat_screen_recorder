@@ -1,6 +1,6 @@
 # bixat_screen_recorder
 
-Screen recording for Flutter on **Android, iOS, macOS and web**, with one
+Screen recording for Flutter on **Android, iOS, macOS, Windows, Linux and web**, with one
 Dart API, microphone and system audio. Output is an MP4 (H.264) file. Some browsers can only
 produce WebM.
 
@@ -9,15 +9,31 @@ produce WebM.
 | macOS    | ScreenCaptureKit                         | AVAssetWriter (hardware H.264 + AAC) | MP4 file |
 | Android  | MediaProjection (foreground service)     | MediaCodec + MediaMuxer (hardware H.264 + AAC) | MP4 file |
 | iOS      | ReplayKit in-app capture                 | AVAssetWriter (hardware H.264)  | MP4 file |
+| Windows  | Windows.Graphics.Capture (10 version 2004+) | Media Foundation (H.264 + AAC) | MP4 file |
+| Linux (X11) | `ximagesrc` (GStreamer)               | GStreamer (`x264enc`, or VA-API when present, + AAC) | MP4 file |
+| Linux (Wayland) | ScreenCast portal + PipeWire        | GStreamer (as X11)              | MP4 file |
 | Web      | `getDisplayMedia`                        | `MediaRecorder`                 | Blob URL + bytes (MP4 or WebM) |
 
-Frames never pass through Dart: native code (Swift or Kotlin) captures and
-encodes them, and Dart only starts the recording, stops it, and gets the
-file path back.
+Frames never pass through Dart: native code (Swift, Kotlin or Rust)
+captures and encodes them, and Dart only starts the recording, stops it, and
+gets the file path back. On Windows and Linux that native code is a Rust
+crate built by cargokit during `flutter build`, so a Rust toolchain
+(`rustup`) is needed there. Linux is officially **Ubuntu 22.04+ / Debian 12+**.
 
-**Windows and Linux aren't supported in this release.** On them,
-`isSupported()` returns false and `start()` throws `unsupported`. A Rust
-backend is in the repository but doesn't build there yet.
+## Install
+
+```sh
+flutter pub add bixat_screen_recorder
+```
+
+or in `pubspec.yaml`:
+
+```yaml
+dependencies:
+  bixat_screen_recorder: ^0.4.0
+```
+
+Then follow [Platform setup](#platform-setup) for each platform you ship.
 
 ## Usage
 
@@ -42,9 +58,16 @@ if (await BixatScreenRecorder.isSupported()) {
 final sources = await BixatScreenRecorder.supportedAudioSources();
 ```
 
-`start` throws a `ScreenRecorderException` with one of these `code` values:
-`unsupported`, `permission_denied`, `already_recording`, `cancelled` (the user
-closed the system picker), or `failed`.
+`start` and `stop` throw a `ScreenRecorderException` with one of these `code`
+values: `unsupported`, `permission_denied`, `already_recording`,
+`not_recording` (`stop()` without a recording), `cancelled` (the user closed
+the system picker), `encoder_missing` (Linux: a GStreamer plugin isn't
+installed; the message names the package), or `failed`.
+
+On Windows and Linux, `BixatScreenRecorder.onCaptureEnded` emits a reason when
+the OS ends the capture by itself (Wayland's "Stop sharing", a display
+unplugged). The recording is already finalized; call `stop()` as usual to get
+it.
 
 ### Options
 
@@ -53,11 +76,12 @@ closed the system picker), or `failed`.
 | `fps`           | 30      | 1–120. Desktop only produces frames when the screen changes. |
 | `maxResolution` | 1080    | Caps the shorter side. `null` keeps the native size. Not used on web. |
 | `bitrateKbps`   | auto    | About 0.1 bits per pixel per frame. |
-| `showCursor`    | true    | Desktop and web. |
+| `showCursor`    | true    | Desktop and web. When true on desktop the cursor is drawn into the video (`RecordedVideo.cursorEmbedded`). |
 | `audio`         | `none`  | `none` / `microphone` / `system` / `both`. See [Audio](#audio). |
 | `displayId`     | main    | Desktop only. Use `BixatScreenRecorder.getDisplays()`. |
 | `outputPath`    | temp    | Not used on web. |
-| `excludeThisApp` | false | **macOS only.** Exclude this app's windows (e.g. a countdown or stop overlay) from the recording. With ScreenCaptureKit on macOS 13+ this also excludes this app's audio. Ignored when `onlyThisApp` is true. |
+| `excludeThisApp` | false | **macOS and Windows.** Exclude this app's windows (e.g. a countdown or stop overlay) from the recording. With ScreenCaptureKit on macOS 13+ this also excludes this app's audio. Ignored when `onlyThisApp` is true, and **ignored on Linux** (X11 can't leave a window out: hide it). |
+| `cursorTrackPath` | null  | **Desktop** (macOS, Windows, Linux). Writes the cursor and clicks to this file while recording. See [Cursor track](#cursor-track-desktop). |
 | `onlyThisApp`   | false   | **macOS only.** Record only this app's windows and sound. See [Recording only your app (macOS)](#recording-only-your-app-macos). |
 | `onWebChunk`    | null    | **Web only.** Receives the recording in pieces while it records. See [Streaming the recording (web)](#streaming-the-recording-web). |
 | `keepWebChunks` | true    | **Web only.** `false` keeps nothing in the tab; `stop()` then returns no `bytes`/`url`. |
@@ -66,6 +90,34 @@ closed the system picker), or `failed`.
 | `onWebEnded` | null    | **Web only.** Called when the browser ends the capture itself (its own "Stop sharing", or the shared window closed). Call `stop()` then to finish. Not called when the app stops. |
 
 Options marked as one platform only are ignored everywhere else.
+
+`RecordedVideo` also carries `firstFrameHostTime` (desktop: the host-clock time
+of video t = 0, see [below](#lining-up-your-own-events)) and `cursorEmbedded`
+(desktop: the cursor is drawn into the video).
+
+### Cursor track (desktop)
+With `cursorTrackPath` set, the recorder writes the pointer to that file while
+recording, as newline-delimited JSON (one object per line), for editors that
+zoom to the cursor.
+
+```
+{"t":0.008333,"x":0.500000,"y":0.250000,"k":"iBeam"}
+{"t":0.350000,"x":0.512000,"y":0.260000,"b":0}
+```
+
+* **Samples** `{"t","x","y","k"}`, 120 per second.
+* **Clicks** `{"t","x","y","b"}`; `b` is 0 left, 1 right, 2 middle. Not
+  available on Wayland.
+* `x` and `y` are normalized to the recorded display with the origin at the
+  top left (they can fall outside 0 to 1 if the pointer is on another
+  display).
+* `t` is seconds since the video's first frame; earlier events are dropped.
+  `t`, `x` and `y` are written with exactly 6 decimals.
+* `k` is the cursor shape: `arrow`, `pointingHand`, `iBeam`, `crosshair`,
+  `resizeLeftRight`, `resizeUpDown` or `closedHand`.
+* With `showCursor: true`, or on Wayland when the compositor sends no
+  separate cursor, the cursor is filmed into the video
+  (`RecordedVideo.cursorEmbedded` is true) and the file has no samples.
 
 ### Streaming the recording (web)
 For long recordings, or to upload while recording (for example S3 multipart
@@ -118,6 +170,46 @@ await uploader.complete();
   until macOS lists it as shareable.
 
 ## Platform setup
+
+### Windows (10 version 2004+)
+Nothing to configure. The recorder uses Windows.Graphics.Capture, Media
+Foundation and WASAPI, all built in. A Rust toolchain (`rustup`) and Visual
+Studio's C++ workload build the plugin with `flutter build windows`.
+Windows asks for no capture permission. System audio is a loopback of the
+default output device. `excludeThisApp` hides your windows from the capture.
+
+### Linux (Ubuntu 22.04+ / Debian 12+)
+Install the GStreamer 1.20+ runtime (an app's `.deb` should list these in
+`Depends`):
+
+```sh
+sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+  gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
+  gstreamer1.0-pipewire gstreamer1.0-pulseaudio gstreamer1.0-x
+```
+
+To build the app you also need a Rust toolchain and:
+
+```sh
+sudo apt install libunwind-dev   # first, on images that ship libunwind-14-dev
+sudo apt install pkg-config clang libclang-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev \
+  libx11-dev libxrandr-dev libxi-dev libxfixes-dev libxext-dev
+```
+ Audio works with PulseAudio
+or PipeWire (through its Pulse server). A missing plugin fails `start()` with
+`encoder_missing` and the package name in the message.
+
+* **X11:** records a display with GStreamer. X11 can't leave a window out of
+  a screen capture, so `excludeThisApp` is ignored: hide your own overlay
+  windows while recording.
+* **Wayland:** the system's screen picker (the ScreenCast portal) opens on
+  every `start()`; `displayId` is ignored and `cancelled` means the user
+  closed it. The cursor comes from the capture stream's metadata, and clicks
+  aren't reported, so an editor can only zoom on cursor pauses. If the
+  compositor sends no cursor metadata the cursor is filmed into the video
+  (`cursorEmbedded`).
 
 ### macOS (12.3+)
 * Set the app's deployment target to **12.3** (ScreenCaptureKit needs it).
@@ -225,7 +317,8 @@ record. Use `BixatScreenRecorder.supportedAudioSources()` to build your UI.
 | iOS      | ✅ | ✅ your app's audio only | ✅ mixed |
 | Web      | ✅ | Your page's own audio in **every browser** (see below); plus shared tab/system audio on Chromium | ✅ mixed |
 | macOS    | ✅ | ✅ everything the system plays (macOS 13+) | ✅ mixed (macOS 13+) |
-| Windows / Linux | ❌ not supported in this release | ❌ | ❌ |
+| Windows  | ✅ WASAPI capture | ✅ WASAPI loopback of the default output | ✅ mixed |
+| Linux    | ✅ PulseAudio / PipeWire | ✅ the default sink's monitor | ✅ mixed |
 
 How `both` is mixed:
 * **Android**: the mic and AudioPlaybackCapture are read in 23 ms chunks,
@@ -268,17 +361,20 @@ BixatScreenRecorder.attachWebAudio(out.stream);
 web the user can leave "share audio" unticked, so check it rather than
 assuming.
 
-On macOS, `RecordedVideo.firstFrameHostTime` is when the first frame was
-captured, in seconds on the host clock (`CACurrentMediaTime()` in Swift).
+### Lining up your own events
+On desktop, `RecordedVideo.firstFrameHostTime` is when the first frame was
+captured, in seconds on the host's monotonic clock: `CACurrentMediaTime()` on
+macOS, `QueryPerformanceCounter` on Windows, `CLOCK_MONOTONIC` on Linux.
 Video time 0 is that moment. If you log your own events (cursor moves,
 clicks, key presses) with that clock, subtract it to get their video time.
-It is `null` on other platforms.
+It is `null` on mobile and web.
 
 ## Apps using this package
 
 | App | What it records |
 |-----|-----------------|
 | [Almoltaca](https://almoltaca.com) | Events in a virtual space: records what the meeting host sees and hears. |
+| [Bixat Studio](https://bixat.dev/products/bixat-studio) | Polished screen recordings with automatic zooms on clicks, a smooth drawn cursor and fast MP4 export (uses `cursorTrackPath` and `excludeThisApp`). |
 
 Using `bixat_screen_recorder` in your app? Open a pull request to add it here.
 
@@ -286,7 +382,8 @@ Using `bixat_screen_recorder` in your app? Open a pull request to add it here.
 
 CI (`.github/workflows/ci.yml`) runs the analyzer and Dart tests, a real
 Chrome test that records page audio and checks the tones in the file, the
-Rust tests on Linux and Windows, and builds the example for Linux, Windows,
+Rust tests on Linux (X11 on Xvfb, PipeWire, PulseAudio null sink) and
+Windows (live Graphics Capture), and builds the example for Linux, Windows,
 macOS, iOS, Android and web.
 
 ```sh
@@ -298,8 +395,10 @@ flutter test
 # Browser tests: page audio and chunk streaming in Chrome (auto-accepts the screen picker)
 CHROME_EXECUTABLE=$PWD/tool/chrome_for_tests.sh flutter test --platform chrome test/web_page_audio_test.dart test/web_chunks_test.dart
 
-# Rust (Windows/Linux backend) unit tests: synthetic frames -> MP4
+# Rust (Windows/Linux backend) tests, incl. tests/windows_smoke.rs
 cd rust && cargo test --release
+# Linux: the same on Xvfb + PulseAudio + PipeWire (docker/linux-dev.Dockerfile has everything)
+cd rust && ../tool/linux-test-env.sh cargo test --release
 # Live 3s capture of your screen (needs screen-recording permission)
 cd rust && cargo test --release -- --ignored --nocapture
 

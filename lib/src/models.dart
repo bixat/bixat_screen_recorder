@@ -43,6 +43,7 @@ class RecordingOptions {
     this.webChunkInterval = const Duration(seconds: 1),
     this.webDisplayAudio = true,
     this.onWebEnded,
+    this.cursorTrackPath,
   });
 
   /// Target frame rate. Desktop only emits frames when the screen changes.
@@ -84,10 +85,14 @@ class RecordingOptions {
   ///   voice-processing I/O (WebRTC/Agora calls).
   final bool onlyThisApp;
 
-  /// **macOS only** (ignored elsewhere): excludes this app's windows and
-  /// audio from the capture, e.g. a countdown or stop-control overlay.
-  /// Ignored when [onlyThisApp] is true. If this app has no window yet, the
-  /// whole display is captured as usual.
+  /// **macOS and Windows** (ignored elsewhere): excludes this app's windows
+  /// from the capture, e.g. a countdown or stop-control overlay; on macOS
+  /// also this app's audio. Ignored when [onlyThisApp] is true. If this app
+  /// has no window yet, the whole display is captured as usual.
+  ///
+  /// Linux: ignored, X11 can't leave a window out of a screen capture (hide
+  /// your overlay windows instead) and the Wayland portal shows its own
+  /// picker.
   final bool excludeThisApp;
 
   /// **Web only** (ignored elsewhere): receives the recording in pieces
@@ -127,6 +132,19 @@ class RecordingOptions {
   /// app stops the recording.
   final void Function()? onWebEnded;
 
+  /// **Desktop only** (macOS, Windows, Linux; ignored elsewhere): where to
+  /// write the cursor track while recording, one JSON object per line:
+  /// `{"t":0.008333,"x":0.500000,"y":0.250000,"k":"iBeam"}`. `t` is seconds
+  /// since the video's first frame (earlier events are dropped); `x`/`y`
+  /// are normalized to the recorded display (top-left origin, may fall
+  /// outside 0–1); all three have 6 decimals. `k` is the cursor shape
+  /// (`arrow`, `pointingHand`, `iBeam`, `crosshair`, `resizeLeftRight`,
+  /// `resizeUpDown`, `closedHand`). Samples come at 120 Hz. Clicks are
+  /// `{"t":…,"x":…,"y":…,"b":0}` (0 left, 1 right, 2 middle; not on
+  /// Wayland). On Wayland, when the cursor ends up drawn into the video
+  /// ([RecordedVideo.cursorEmbedded]), the file has no samples.
+  final String? cursorTrackPath;
+
   Map<String, Object?> toMap() => {
         'fps': fps,
         'maxResolution': maxResolution,
@@ -137,6 +155,7 @@ class RecordingOptions {
         'outputPath': outputPath,
         'onlyThisApp': onlyThisApp,
         'excludeThisApp': excludeThisApp,
+        'cursorTrackPath': cursorTrackPath,
       };
 }
 
@@ -152,6 +171,7 @@ class RecordedVideo {
     this.height,
     this.hasAudio = false,
     this.firstFrameHostTime,
+    this.cursorEmbedded = false,
   });
 
   /// File path on desktop and mobile. `null` on web.
@@ -176,12 +196,19 @@ class RecordedVideo {
   /// was requested, e.g. on web when the user didn't tick "share audio".
   final bool hasAudio;
 
-  /// **macOS only** (`null` elsewhere): when the video's first frame was
-  /// captured, in seconds on the host clock (`mach_absolute_time`, the same
-  /// clock as `CACurrentMediaTime()` and `ProcessInfo.systemUptime`).
-  /// Video time 0 is this moment, so subtracting it lines up events you
-  /// timestamped on that clock (cursor, clicks, keys) with the video.
+  /// **Desktop only** (`null` on mobile and web): when the video's first
+  /// frame was captured, in seconds on the platform's monotonic host clock:
+  /// macOS `mach_absolute_time` (same as `CACurrentMediaTime()`), Windows
+  /// `QueryPerformanceCounter`, Linux `CLOCK_MONOTONIC`. Video time 0 is
+  /// this moment, so subtracting it lines up events you timestamped on that
+  /// clock (cursor, clicks, keys) with the video.
   final double? firstFrameHostTime;
+
+  /// **Desktop only** (false elsewhere): the cursor is drawn into the
+  /// video, i.e. [RecordingOptions.showCursor] was set, or on Wayland the
+  /// system can't send the cursor separately (the cursor track then has no
+  /// samples).
+  final bool cursorEmbedded;
 
   /// Suggested file extension (`mp4` or `webm`).
   String get extension => mimeType.contains('webm') ? 'webm' : 'mp4';
@@ -206,7 +233,8 @@ class ScreenRecorderException implements Exception {
   ScreenRecorderException(this.code, this.message);
 
   /// One of: `unsupported`, `permission_denied`, `already_recording`,
-  /// `not_recording`, `cancelled`, `failed`.
+  /// `not_recording`, `cancelled`, `encoder_missing` (Linux: a GStreamer
+  /// plugin is not installed; the message names the package), `failed`.
   final String code;
   final String message;
 
