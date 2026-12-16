@@ -30,7 +30,7 @@ or in `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  bixat_screen_recorder: ^0.4.0
+  bixat_screen_recorder: ^0.4.1
 ```
 
 Then follow [Platform setup](#platform-setup) for each platform you ship.
@@ -197,7 +197,8 @@ sudo apt install pkg-config clang libclang-dev \
   libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev \
   libx11-dev libxrandr-dev libxi-dev libxfixes-dev libxext-dev
 ```
- Audio works with PulseAudio
+
+Audio works with PulseAudio
 or PipeWire (through its Pulse server). A missing plugin fails `start()` with
 `encoder_missing` and the package name in the message.
 

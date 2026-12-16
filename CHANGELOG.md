@@ -1,3 +1,9 @@
+## 0.4.1
+
+* Fix: the published 0.4.0 package left out the Windows and Linux backend
+  (`rust/`, `cargokit/`, `windows/`, `linux/`), so Windows and Linux apps
+  could not build from pub.dev. 0.4.1 ships it. No API changes.
+
 ## 0.4.0
 
 * **Windows and Linux are supported.** Windows 10 2004+ records with
