@@ -4,8 +4,8 @@
 #![cfg(windows)]
 
 use bixat_screen_recorder::api::recorder::{
-    host_time_now, is_supported, start_recording, stop_recording, supported_audio, AudioMode,
-    RecordingConfig, RecordingResult,
+    host_time_now, is_supported, pause_recording, resume_recording, start_recording,
+    stop_recording, supported_audio, AudioMode, RecordingConfig, RecordingResult,
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -122,6 +122,48 @@ fn records_two_seconds() {
         "file duration {file_seconds}"
     );
     assert!(!std::path::Path::new(&format!("{}.tmp", r.path)).exists());
+    let _ = std::fs::remove_file(&r.path);
+}
+
+#[test]
+fn pauses_leave_no_gap() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(pause_recording().is_err(), "pause without a recording");
+    let audio = if supported_audio().contains(&AudioMode::Mic) {
+        AudioMode::Mic
+    } else {
+        AudioMode::None
+    };
+    if !try_start(config("paused", audio)) {
+        return;
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    pause_recording().expect("pause_recording");
+    pause_recording().expect("pausing twice does nothing");
+    std::thread::sleep(Duration::from_millis(2000));
+    resume_recording().expect("resume_recording");
+    resume_recording().expect("resuming twice does nothing");
+    std::thread::sleep(Duration::from_millis(1500));
+    let r = match stop_recording() {
+        Ok(r) => r,
+        Err(e) if e.to_string().contains("no frames") => {
+            println!("SKIPPED: the capture delivered no frames: {e}");
+            return;
+        }
+        Err(e) => panic!("stop_recording failed: {e}"),
+    };
+    let seconds = r.duration_ms as f64 / 1000.0;
+    assert!(
+        (2.7..=3.5).contains(&seconds),
+        "duration_ms = {} (the 2 s pause must not count)",
+        r.duration_ms
+    );
+    let (file_seconds, has_audio) = probe(&r.path);
+    assert!(
+        (2.5..=3.6).contains(&file_seconds),
+        "file duration {file_seconds}"
+    );
+    assert_eq!(has_audio, audio != AudioMode::None);
     let _ = std::fs::remove_file(&r.path);
 }
 

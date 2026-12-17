@@ -1,3 +1,14 @@
+## 0.5.0
+
+* **Pause and resume**: `BixatScreenRecorder.pause()`, `resume()` and
+  `isPaused`, on every platform. The capture keeps running (no new consent
+  dialog on resume); what is captured while paused is dropped and the rest
+  moves back, so the file has no gap, audio stays in sync, and
+  `RecordedVideo.duration` and the cursor track (`t`) leave the paused time
+  out. `stop()` works while paused. Both are no-ops when already in that
+  state and throw `not_recording` without a recording.
+* The example app has a Pause/Resume button.
+
 ## 0.4.1
 
 * Fix: the published 0.4.0 package left out the Windows and Linux backend

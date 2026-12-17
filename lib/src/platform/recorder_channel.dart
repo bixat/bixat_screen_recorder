@@ -57,6 +57,12 @@ class ChannelRecorder extends RecorderPlatform {
       _invoke<void>('start', options.toMap());
 
   @override
+  Future<void> pause() => _invoke<void>('pause');
+
+  @override
+  Future<void> resume() => _invoke<void>('resume');
+
+  @override
   Future<RecordedVideo> stop() async {
     final r = await _invoke<Map<Object?, Object?>>('stop');
     if (r == null) {

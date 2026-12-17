@@ -140,6 +140,26 @@ void main() {
         reason: 'expected pieces during the 12 s, not just at the end');
   });
 
+  test('pause leaves the paused time out of the file and duration', () async {
+    final t = animate();
+    await BixatScreenRecorder.start(const RecordingOptions());
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    await BixatScreenRecorder.pause();
+    expect(BixatScreenRecorder.isPaused, isTrue);
+    await Future<void>.delayed(const Duration(seconds: 2));
+    await BixatScreenRecorder.resume();
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    final video = await BixatScreenRecorder.stop();
+    t.cancel();
+
+    final (_, _, d) = await probe([video.bytes!], video.mimeType);
+    print('BIXAT_PAUSE ${video.mimeType} duration=${video.duration} '
+        'decoded=${d.toStringAsFixed(2)}s');
+    expect(video.duration.inMilliseconds, inInclusiveRange(2800, 3500));
+    expect(d, inInclusiveRange(2.5, 3.8), reason: 'the 2 s pause is in the file');
+    await BixatScreenRecorder.disposeVideo(video);
+  });
+
   test('without onWebChunk the result is unchanged (bytes + url)', () async {
     await BixatScreenRecorder.start(const RecordingOptions());
     await Future<void>.delayed(const Duration(seconds: 1));

@@ -33,6 +33,17 @@ Future<void> startRecording({required RecordingConfig config}) =>
 Future<RecordingResult> stopRecording() =>
     RustLib.instance.api.crateApiRecorderStopRecording();
 
+/// Pauses the recording: nothing captured until [`resume_recording`] goes
+/// into the file, and the video continues without a gap. Does nothing when
+/// already paused; `not_recording:` when nothing is recording.
+Future<void> pauseRecording() =>
+    RustLib.instance.api.crateApiRecorderPauseRecording();
+
+/// Resumes a paused recording. Does nothing when not paused;
+/// `not_recording:` when nothing is recording.
+Future<void> resumeRecording() =>
+    RustLib.instance.api.crateApiRecorderResumeRecording();
+
 /// Seconds on the clock used for `first_frame_host_time`: QueryPerformanceCounter
 /// on Windows, `CLOCK_MONOTONIC` on Linux. 0 on other OSes.
 Future<double> hostTimeNow() =>

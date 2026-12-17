@@ -20,6 +20,9 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{BufWriter, Write};
+use std::sync::Arc;
+
+use super::common::pause::PauseClock;
 
 /// The cursor shapes the app knows (its `CursorKind` names).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -108,12 +111,15 @@ const MAX_PENDING: usize = 10_000;
 /// Writes the cursor track. Times passed in are host times (the clock of
 /// `host_time_now`); lines hold `t = host_t − first frame`. Events before
 /// [`CursorTrackWriter::set_first_frame`] wait in memory, and those earlier
-/// than the first frame are dropped. Write errors are ignored: the track is
-/// an extra, it never fails the recording.
+/// than the first frame are dropped. With a [`PauseClock`], events inside a
+/// pause are dropped and later ones move back by the time paused, like the
+/// video. Write errors are ignored: the track is an extra, it never fails
+/// the recording.
 pub(crate) struct CursorTrackWriter {
     out: BufWriter<File>,
     first_frame: Option<f64>,
     pending: Vec<Event>,
+    pauses: Option<Arc<PauseClock>>,
 }
 
 impl CursorTrackWriter {
@@ -125,7 +131,14 @@ impl CursorTrackWriter {
             out: BufWriter::new(file),
             first_frame: None,
             pending: Vec::new(),
+            pauses: None,
         })
+    }
+
+    /// Maps event times through the recording's pauses.
+    pub(crate) fn with_pauses(mut self, pauses: Arc<PauseClock>) -> Self {
+        self.pauses = Some(pauses);
+        self
     }
 
     /// The first video frame's host time. Only the first call counts.
@@ -181,7 +194,14 @@ impl CursorTrackWriter {
         let Some(first) = self.first_frame else {
             return;
         };
-        let t = event.host_time() - first;
+        let host_t = event.host_time();
+        let t = match &self.pauses {
+            Some(pauses) => match pauses.media_time(first, host_t) {
+                Some(t) => t,
+                None => return,
+            },
+            None => host_t - first,
+        };
         if t < 0.0 {
             return;
         }
@@ -420,6 +440,27 @@ mod tests {
             read(&path),
             "{\"t\":0.008333,\"x\":0.500000,\"y\":0.250000,\"k\":\"iBeam\"}\n\
              {\"t\":1.000000,\"x\":0.100000,\"y\":0.900000,\"b\":0}\n"
+        );
+    }
+
+    #[test]
+    fn events_in_pauses_drop_and_later_ones_move_back() {
+        let path = temp_path("paused");
+        let pauses = Arc::new(PauseClock::new());
+        let mut w = CursorTrackWriter::create(&path)
+            .unwrap()
+            .with_pauses(pauses.clone());
+        w.set_first_frame(100.0);
+        w.sample(100.5, 0.1, 0.1, CursorKind::Arrow);
+        pauses.pause(101.0);
+        w.click(101.5, 0.2, 0.2, 0); // paused: dropped
+        pauses.resume(103.0);
+        w.sample(103.25, 0.3, 0.3, CursorKind::IBeam);
+        w.flush();
+        assert_eq!(
+            read(&path),
+            "{\"t\":0.500000,\"x\":0.100000,\"y\":0.100000,\"k\":\"arrow\"}\n\
+             {\"t\":1.250000,\"x\":0.300000,\"y\":0.300000,\"k\":\"iBeam\"}\n"
         );
     }
 

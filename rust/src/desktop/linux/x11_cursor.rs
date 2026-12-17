@@ -14,6 +14,7 @@
 //! the writer makes them relative to the first frame.
 
 use super::host_time_now;
+use crate::desktop::common::pause::PauseClock;
 use crate::desktop::cursor_input::{normalize, x11_button, x11_kind, MonitorRect};
 use crate::desktop::cursor_track::{CursorKind, CursorTrackWriter};
 use std::collections::HashMap;
@@ -46,8 +47,14 @@ pub(crate) struct X11CursorTracker {
 
 impl X11CursorTracker {
     /// Creates the track at `path` and starts tracking.
-    pub(crate) fn start(path: &str, area: MonitorRect) -> anyhow::Result<Self> {
-        let writer: SharedWriter = Arc::new(Mutex::new(CursorTrackWriter::create(path)?));
+    pub(crate) fn start(
+        path: &str,
+        area: MonitorRect,
+        pauses: Arc<PauseClock>,
+    ) -> anyhow::Result<Self> {
+        let writer: SharedWriter = Arc::new(Mutex::new(
+            CursorTrackWriter::create(path)?.with_pauses(pauses),
+        ));
         let (conn, screen) = x11rb::connect(None)?;
         let root = conn.setup().roots[screen].root;
         let input = Input::open(conn, root)?;

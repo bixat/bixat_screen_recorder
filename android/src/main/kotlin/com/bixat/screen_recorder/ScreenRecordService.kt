@@ -70,6 +70,14 @@ class ScreenRecordService : Service() {
             }
         }
 
+        /** Pauses ([paused]) or resumes the recording. False when none is running. */
+        fun setPaused(paused: Boolean): Boolean {
+            val svc = instance
+            if (svc == null || !isRecording) return false
+            svc.setPaused(paused)
+            return true
+        }
+
         fun stop(callback: (Map<String, Any>?, Throwable?) -> Unit) {
             val svc = instance
             if (svc == null || !isRecording) {
@@ -100,6 +108,7 @@ class ScreenRecordService : Service() {
     private var width = 0
     private var height = 0
     private var startedAt = 0L
+    private var pauses = PauseClock()
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -212,12 +221,14 @@ class ScreenRecordService : Service() {
         width = video.width
         height = video.height
 
+        val pauses = PauseClock()
+        this.pauses = pauses
         val audio = if (options.microphone || options.systemAudio) {
-            AudioEncoder(projection, options.microphone, options.systemAudio)
+            AudioEncoder(projection, options.microphone, options.systemAudio, pauses)
         } else null
         this.audio = audio
 
-        val muxer = SampleMuxer(outputPath, if (audio != null) 2 else 1)
+        val muxer = SampleMuxer(outputPath, if (audio != null) 2 else 1, pauses)
         this.muxer = muxer
 
         video.start(muxer)
@@ -236,11 +247,28 @@ class ScreenRecordService : Service() {
         isRecording = true
     }
 
+    /**
+     * The muxer drops what is captured while paused; the video encoder also
+     * stops encoding (and starts again with a key frame).
+     */
+    @Synchronized
+    private fun setPaused(paused: Boolean) {
+        if (paused) {
+            if (pauses.pause()) video?.setSuspended(true)
+        } else {
+            if (pauses.resume()) video?.setSuspended(false)
+        }
+    }
+
     @Synchronized
     private fun finish(): Map<String, Any> {
         val muxer = this.muxer ?: throw IllegalStateException(NOT_RECORDING)
         this.muxer = null
-        val duration = SystemClock.elapsedRealtime() - startedAt
+        val duration = SystemClock.elapsedRealtime() - startedAt -
+            pauses.pausedBefore(PauseClock.nowUs()) / 1000
+        // Stopped while paused: let the encoder take frames again so it ends
+        // like any recording; the muxer still drops them.
+        if (pauses.isPaused) video?.setSuspended(false)
         val hasAudio = audio?.let { a -> a.stop(); a.samplesWritten > 0 } ?: false
         audio = null
         video?.stop()

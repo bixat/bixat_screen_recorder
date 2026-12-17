@@ -88,6 +88,12 @@ class BixatScreenRecorderPlugin :
             "getDisplays" -> result.success(emptyList<Any>())
             "requestPermission" -> requestPermission(result)
             "start" -> start(call, result)
+            "pause", "resume" ->
+                if (ScreenRecordService.setPaused(call.method == "pause")) {
+                    result.success(null)
+                } else {
+                    result.error("not_recording", ScreenRecordService.NOT_RECORDING, null)
+                }
             "stop" -> stop(result)
             else -> result.notImplemented()
         }

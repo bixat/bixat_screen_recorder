@@ -28,7 +28,8 @@ class WebRecorder extends RecorderPlatform {
   bool _keepChunks = true;
   ChunkQueue? _queue;
   Completer<void>? _stopped;
-  DateTime? _startedAt;
+  /// Runs only while recording (not paused): the recording's duration.
+  final Stopwatch _clock = Stopwatch();
   String _mimeType = 'video/webm';
   String? _publicMime;
 
@@ -237,6 +238,7 @@ class WebRecorder extends RecorderPlatform {
           'ended',
           ((web.Event _) {
             if (recorder.state == 'inactive') return;
+            _clock.stop();
             recorder.stop();
             if (onEnded != null) scheduleMicrotask(onEnded);
           }).toJS);
@@ -247,9 +249,35 @@ class WebRecorder extends RecorderPlatform {
     _mixDest = mixDest;
     _recorded = recorded;
     _recorder = recorder;
-    _startedAt = DateTime.now();
+    _clock
+      ..reset()
+      ..start();
     recorder.start(
         options.webChunkInterval.inMilliseconds.clamp(1, 1 << 31)); // timeslice
+  }
+
+  /// `MediaRecorder.pause()`: the browser leaves the paused time out of the
+  /// file, and chunks stop until [resume].
+  @override
+  Future<void> pause() async {
+    final recorder = _recorder;
+    if (recorder == null) {
+      throw ScreenRecorderException('not_recording', 'No recording in progress');
+    }
+    if (recorder.state != 'recording') return;
+    recorder.pause();
+    _clock.stop();
+  }
+
+  @override
+  Future<void> resume() async {
+    final recorder = _recorder;
+    if (recorder == null) {
+      throw ScreenRecorderException('not_recording', 'No recording in progress');
+    }
+    if (recorder.state != 'paused') return;
+    recorder.resume();
+    _clock.start();
   }
 
   @override
@@ -259,6 +287,7 @@ class WebRecorder extends RecorderPlatform {
     if (recorder == null || recorded == null) {
       throw ScreenRecorderException('not_recording', 'No recording in progress');
     }
+    _clock.stop();
     if (recorder.state != 'inactive') recorder.stop();
     // The last `dataavailable` fires before `stop`, so by now every chunk
     // is queued; wait until the callback has seen all of them.
@@ -276,7 +305,7 @@ class WebRecorder extends RecorderPlatform {
     _mixNodes.clear();
     if (_mixDest != null) WebPageAudio.existing?.disconnectFrom(_mixDest!);
 
-    final duration = DateTime.now().difference(_startedAt!);
+    final duration = _clock.elapsed;
     final mime = _mimeType.split(';').first;
     web.Blob? blob;
     Uint8List? bytes;

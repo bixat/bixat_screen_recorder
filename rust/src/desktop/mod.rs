@@ -28,7 +28,8 @@ use windows as imp;
 
 pub(crate) use common::set_event_sink;
 pub(crate) use imp::{
-    get_displays, host_time_now, is_supported, start_recording, stop_recording, supported_audio,
+    get_displays, host_time_now, is_supported, pause_recording, resume_recording, start_recording,
+    stop_recording, supported_audio,
 };
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
@@ -56,6 +57,15 @@ mod other {
             ErrorCode::Unsupported,
             "the Rust recorder only runs on Windows and Linux",
         ))
+    }
+    pub(crate) fn pause_recording() -> anyhow::Result<()> {
+        Err(err(
+            ErrorCode::Unsupported,
+            "the Rust recorder only runs on Windows and Linux",
+        ))
+    }
+    pub(crate) fn resume_recording() -> anyhow::Result<()> {
+        pause_recording()
     }
     pub(crate) fn host_time_now() -> f64 {
         0.0

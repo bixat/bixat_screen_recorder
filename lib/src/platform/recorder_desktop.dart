@@ -17,6 +17,8 @@ abstract class DesktopRustApi {
   Future<List<rust.DisplayInfo>> getDisplays();
   Future<void> startRecording(rust.RecordingConfig config);
   Future<rust.RecordingResult> stopRecording();
+  Future<void> pauseRecording();
+  Future<void> resumeRecording();
   Stream<rust.CaptureEvent> captureEvents();
 }
 
@@ -42,6 +44,12 @@ class FrbDesktopRustApi implements DesktopRustApi {
 
   @override
   Future<rust.RecordingResult> stopRecording() => rust.stopRecording();
+
+  @override
+  Future<void> pauseRecording() => rust.pauseRecording();
+
+  @override
+  Future<void> resumeRecording() => rust.resumeRecording();
 
   @override
   Stream<rust.CaptureEvent> captureEvents() => rust.captureEvents();
@@ -158,6 +166,18 @@ class DesktopRecorder extends RecorderPlatform {
       firstFrameHostTime: r.firstFrameHostTime,
       cursorEmbedded: r.cursorEmbedded,
     );
+  }
+
+  @override
+  Future<void> pause() async {
+    await _guard(_api.init);
+    await _guard(_api.pauseRecording);
+  }
+
+  @override
+  Future<void> resume() async {
+    await _guard(_api.init);
+    await _guard(_api.resumeRecording);
   }
 
   /// Turns a Rust `"<code>: <message>"` error into a [ScreenRecorderException].
