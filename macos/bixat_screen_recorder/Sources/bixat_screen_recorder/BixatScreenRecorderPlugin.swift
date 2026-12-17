@@ -37,6 +37,14 @@ public class BixatScreenRecorderPlugin: NSObject, FlutterPlugin {
             recorder.start(MacRecordingOptions(args)) { error in
                 result(error.map { FlutterError(code: $0.code, message: $0.message, details: nil) })
             }
+        case "pause":
+            result(recorder.pause().map {
+                FlutterError(code: $0.code, message: $0.message, details: nil)
+            })
+        case "resume":
+            result(recorder.resume().map {
+                FlutterError(code: $0.code, message: $0.message, details: nil)
+            })
         case "stop":
             recorder.stop { outcome in
                 switch outcome {

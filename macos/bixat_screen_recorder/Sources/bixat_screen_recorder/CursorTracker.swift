@@ -107,6 +107,9 @@ final class CursorTrackFile {
     private var firstFrame: Double?
     private var pending: [Event] = []
     private var buffer = ""
+    /// The recording's pauses: events inside one are dropped, later ones
+    /// move back by the time paused, like the video.
+    var pauses: PauseTimeline?
     private(set) var samples = 0
     private(set) var clicks = 0
 
@@ -157,7 +160,13 @@ final class CursorTrackFile {
 
     private func write(_ event: Event) {
         guard let first = firstFrame else { return }
-        let t = event.hostTime - first
+        let t: Double
+        if let pauses = pauses {
+            guard let m = pauses.mediaTime(event.hostTime, first: first) else { return }
+            t = m
+        } else {
+            t = event.hostTime - first
+        }
         guard t >= 0 else { return }
         switch event {
         case .sample(_, let x, let y, let kind):
@@ -189,12 +198,13 @@ final class CursorTracker {
     private var lastKindCheck: CFTimeInterval = 0
 
     /// Creates the track at `path` for `displayID`.
-    init(path: String, displayID: CGDirectDisplayID) throws {
+    init(path: String, displayID: CGDirectDisplayID, pauses: PauseTimeline? = nil) throws {
         let b = CGDisplayBounds(displayID)
         guard b.width > 0, b.height > 0 else {
             throw RecorderError.failed("Display \(displayID) has no bounds")
         }
         file = try CursorTrackFile(path: path)
+        file.pauses = pauses
         bounds = b
         primaryHeight = CGDisplayBounds(CGMainDisplayID()).height
     }

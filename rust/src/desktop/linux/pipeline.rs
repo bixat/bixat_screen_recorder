@@ -10,10 +10,16 @@
 //! X11 passes `ximagesrc`; Wayland passes an `appsrc`. The file is a
 //! fragmented MP4 while recording; [`remux_to_mp4`] turns it into a normal
 //! one after EOS.
+//!
+//! Pauses: the probes that watch the raw video (`watch_frames`) and the raw
+//! audio before the AAC encoder (`pause_audio`) drop buffers captured while
+//! paused and move later ones back by the time paused, so the encoders and
+//! the muxer see one continuous recording.
 
 use super::audio;
 use super::encoders::{missing_packages_message, pick_video};
 use crate::api::recorder::AudioMode;
+use crate::desktop::common::pause::PauseClock;
 use crate::desktop::common::{err, ErrorCode};
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -92,6 +98,8 @@ pub(crate) struct EncodeSpec {
     pub bitrate_kbps: u32,
     pub encoder: &'static str,
     pub audio: AudioMode,
+    /// The recording's pauses, shared with its cursor track.
+    pub pauses: Arc<PauseClock>,
 }
 
 /// Times of the video source's buffers.
@@ -121,6 +129,7 @@ pub(crate) enum Ending {
 pub(crate) struct Recorder {
     pipeline: gst::Pipeline,
     times: Arc<FrameTimes>,
+    pauses: Arc<PauseClock>,
     pub has_audio: bool,
     pub width: u32,
     pub height: u32,
@@ -273,6 +282,7 @@ pub(crate) fn build(source: gst::Element, spec: &EncodeSpec) -> anyhow::Result<R
                     watch_audio_start(src, &times)?;
                 }
                 gate_audio(&branch.encoder_input, &times)?;
+                pause_audio(&branch.encoder_input, &times, &spec.pauses)?;
                 true
             }
             None => false,
@@ -281,10 +291,11 @@ pub(crate) fn build(source: gst::Element, spec: &EncodeSpec) -> anyhow::Result<R
     })()
     .map_err(failed)?;
 
-    watch_frames(&source, &pipeline, &times, spec.fps)?;
+    watch_frames(&source, &pipeline, &times, &spec.pauses, spec.fps)?;
     Ok(Recorder {
         pipeline,
         times,
+        pauses: spec.pauses.clone(),
         has_audio,
         width: spec.width,
         height: spec.height,
@@ -338,6 +349,82 @@ fn gate_audio(element: &gst::Element, times: &Arc<FrameTimes>) -> anyhow::Result
     Ok(())
 }
 
+/// Drops raw audio captured while paused and moves later buffers back by
+/// the time paused (after [`gate_audio`], on the same pad).
+fn pause_audio(
+    element: &gst::Element,
+    times: &Arc<FrameTimes>,
+    pauses: &Arc<PauseClock>,
+) -> anyhow::Result<()> {
+    let pad = element
+        .static_pad("sink")
+        .and_then(|p| p.peer())
+        .ok_or_else(|| anyhow::anyhow!("{} is not linked", element.name()))?;
+    let times = times.clone();
+    let pauses = pauses.clone();
+    let shift = AtomicU64::new(0);
+    pad.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
+        let first = times.first.lock().ok().and_then(|f| *f);
+        match retime(pad, info, first, &pauses, &shift) {
+            Retimed::Drop => gst::PadProbeReturn::Drop,
+            _ => gst::PadProbeReturn::Ok,
+        }
+    });
+    Ok(())
+}
+
+enum Retimed {
+    /// Captured inside a pause.
+    Drop,
+    /// Kept; its running time after moving it back.
+    Keep(gst::ClockTime),
+    /// No first frame or no timestamp yet: left alone.
+    Untouched,
+}
+
+/// Maps the buffer in `info` through `pauses`: captured inside a pause, it
+/// is to be dropped; after one, its PTS moves back by the time paused (and
+/// the first buffer after a pause is marked DISCONT). `first` is the first
+/// frame's (running time ns, host seconds); `shift` is the probe's last
+/// shift in ns.
+fn retime(
+    pad: &gst::Pad,
+    info: &mut gst::PadProbeInfo,
+    first: Option<(u64, f64)>,
+    pauses: &PauseClock,
+    shift: &AtomicU64,
+) -> Retimed {
+    let Some((first_running, first_host)) = first else {
+        return Retimed::Untouched;
+    };
+    let Some(pts) = info.buffer().and_then(|b| b.pts()) else {
+        return Retimed::Untouched;
+    };
+    let running = running_time(pad, pts);
+    let host = first_host + (running.nseconds() as f64 - first_running as f64) / 1e9;
+    let Some(media) = pauses.media_time(first_host, host) else {
+        return Retimed::Drop;
+    };
+    let paused_ns = (((host - first_host) - media).max(0.0) * 1e9) as u64;
+    // Never move a buffer before the first frame.
+    let paused_ns = paused_ns.min(running.nseconds().saturating_sub(first_running));
+    if paused_ns == 0 {
+        return Retimed::Keep(running);
+    }
+    let previous = shift.swap(paused_ns, Ordering::SeqCst);
+    if let Some(buffer) = info.buffer_mut() {
+        let buffer = buffer.make_mut();
+        buffer.set_pts(pts.saturating_sub(gst::ClockTime::from_nseconds(paused_ns)));
+        if let Some(dts) = buffer.dts() {
+            buffer.set_dts(dts.saturating_sub(gst::ClockTime::from_nseconds(paused_ns)));
+        }
+        if previous != paused_ns {
+            buffer.set_flags(gst::BufferFlags::DISCONT);
+        }
+    }
+    Retimed::Keep(running.saturating_sub(gst::ClockTime::from_nseconds(paused_ns)))
+}
+
 /// `pts` on `pad`'s segment as pipeline running time.
 fn running_time(pad: &gst::Pad, pts: gst::ClockTime) -> gst::ClockTime {
     pad.sticky_event::<gst::event::Segment>(0)
@@ -350,35 +437,43 @@ fn running_time(pad: &gst::Pad, pts: gst::ClockTime) -> gst::ClockTime {
 }
 
 /// Drops video until the audio runs, then records the first buffer's host
-/// time and the last buffer's end.
+/// time and the last buffer's end. Retimes around pauses (see [`retime`]).
 fn watch_frames(
     source: &gst::Element,
     pipeline: &gst::Pipeline,
     times: &Arc<FrameTimes>,
+    pauses: &Arc<PauseClock>,
     fps: u32,
 ) -> anyhow::Result<()> {
     let pad = source
         .static_pad("src")
         .ok_or_else(|| err(ErrorCode::Failed, "the video source has no src pad"))?;
     let times = times.clone();
+    let pauses = pauses.clone();
+    let shift = AtomicU64::new(0);
     let pipeline = pipeline.downgrade();
     let frame = gst::ClockTime::from_nseconds(1_000_000_000 / u64::from(fps.max(1)));
     pad.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
-        let Some(buffer) = info.buffer() else {
-            return gst::PadProbeReturn::Ok;
-        };
         if times.audio_pending.load(Ordering::SeqCst) > 0 {
             return gst::PadProbeReturn::Drop;
         }
-        let Some(pts) = buffer.pts() else {
-            return gst::PadProbeReturn::Ok;
-        };
-        let running = running_time(pad, pts);
-        let end = running + buffer.duration().unwrap_or(frame);
-        times.last_end.fetch_max(end.nseconds(), Ordering::SeqCst);
         let Ok(mut first) = times.first.lock() else {
             return gst::PadProbeReturn::Ok;
         };
+        let running = match retime(pad, info, *first, &pauses, &shift) {
+            Retimed::Drop => return gst::PadProbeReturn::Drop,
+            Retimed::Keep(running) => running,
+            Retimed::Untouched => {
+                let Some(pts) = info.buffer().and_then(|b| b.pts()) else {
+                    return gst::PadProbeReturn::Ok;
+                };
+                running_time(pad, pts)
+            }
+        };
+        let duration = info.buffer().and_then(|b| b.duration()).unwrap_or(frame);
+        times
+            .last_end
+            .fetch_max((running + duration).nseconds(), Ordering::SeqCst);
         if first.is_none() {
             let Some(pipeline) = pipeline.upgrade() else {
                 return gst::PadProbeReturn::Ok;
@@ -476,6 +571,17 @@ impl Recorder {
     /// Stops the pipeline without finalizing the file.
     pub(crate) fn abort(&self) {
         let _ = self.pipeline.set_state(gst::State::Null);
+    }
+
+    /// From now on, captured frames and audio are dropped until
+    /// [`Recorder::resume`]. Does nothing when already paused.
+    pub(crate) fn pause(&self) {
+        self.pauses.pause(super::host_time_now());
+    }
+
+    /// Ends the current pause. Does nothing when not paused.
+    pub(crate) fn resume(&self) {
+        self.pauses.resume(super::host_time_now());
     }
 
     /// Asks [`Recorder::run`] to finish the recording.

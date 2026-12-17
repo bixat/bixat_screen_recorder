@@ -99,6 +99,8 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
     private var isRecording = false
     private var starting = false
     private var cursorTracker: CursorTracker?
+    /// The current recording's pauses (thread-safe; read on `queue` too).
+    private var pauses = PauseTimeline()
 
     // `queue` only.
     private var writer: AVAssetWriter?
@@ -119,6 +121,8 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
     private var cursorEmbedded = false
     /// Gets the first frame's time.
     private var frameTracker: CursorTracker?
+    /// Same object as `pauses`, for this queue.
+    private var samplePauses = PauseTimeline()
 
     // MARK: - Displays
 
@@ -208,6 +212,22 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
                 self.queue.async { self.finish(end: end, respond) }
             }
         }
+    }
+
+    func pause() -> RecorderError? {
+        guard isRecording else {
+            return RecorderError(code: "not_recording", message: "No recording in progress")
+        }
+        pauses.pause()
+        return nil
+    }
+
+    func resume() -> RecorderError? {
+        guard isRecording else {
+            return RecorderError(code: "not_recording", message: "No recording in progress")
+        }
+        pauses.resume()
+        return nil
     }
 
     private func teardown() {
@@ -425,8 +445,9 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
 
         // Cursor track: started with the capture, times re-based to the
         // first frame.
+        let pauses = PauseTimeline()
         let tracker = try options.cursorTrackPath.map {
-            try CursorTracker(path: $0, displayID: display.displayID)
+            try CursorTracker(path: $0, displayID: display.displayID, pauses: pauses)
         }
 
         // Microphone.
@@ -460,10 +481,12 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             self.frameTracker = tracker
             self.size = CGSize(width: w, height: h)
             self.frameDuration = CMTime(value: 1, timescale: CMTimeScale(options.fps))
+            self.samplePauses = pauses
         }
         self.stream = stream
         self.micSession = session
         self.cursorTracker = tracker
+        self.pauses = pauses
     }
 
     // MARK: - Samples (`queue`)
@@ -503,14 +526,18 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
             let writer = writer, let input = videoInput, writer.status != .failed
         else { return }
 
-        let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+        let captured = CMSampleBufferGetPresentationTimeStamp(sample)
         if !sessionStarted {
             guard writer.startWriting() else { return }
-            writer.startSession(atSourceTime: pts)
+            writer.startSession(atSourceTime: captured)
             sessionStarted = true
-            firstTime = pts
-            frameTracker?.setFirstFrame(CMTimeGetSeconds(pts))
+            firstTime = captured
+            frameTracker?.setFirstFrame(CMTimeGetSeconds(captured))
         }
+        // Paused: dropped. After a pause: moved back by the time paused.
+        guard let pts = samplePauses.shifted(captured, since: firstTime),
+            let sample = PauseTimeline.retime(sample, by: CMTimeSubtract(captured, pts))
+        else { return }
         if input.isReadyForMoreMediaData, input.append(sample) {
             lastTime = pts
             noteEnd(CMTimeAdd(pts, frameDuration))
@@ -518,14 +545,23 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
     }
 
     private func appendAudio(_ sample: CMSampleBuffer, to input: AVAssetWriterInput?) {
+        let captured = CMSampleBufferGetPresentationTimeStamp(sample)
         guard sessionStarted, let input = input, writer?.status == .writing,
-            input.isReadyForMoreMediaData,
-            CMSampleBufferGetPresentationTimeStamp(sample) >= firstTime
+            input.isReadyForMoreMediaData, captured >= firstTime
+        else { return }
+        let d = CMSampleBufferGetDuration(sample)
+        // A buffer that reaches into a pause is dropped whole, so buffers
+        // before and after a pause never overlap.
+        if d.isNumeric,
+            samplePauses.paused(from: captured, to: CMTimeAdd(captured, d)) > .zero
+        {
+            return
+        }
+        guard let pts = samplePauses.shifted(captured, since: firstTime),
+            let sample = PauseTimeline.retime(sample, by: CMTimeSubtract(captured, pts))
         else { return }
         if input.append(sample) {
             audioSamples += 1
-            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
-            let d = CMSampleBufferGetDuration(sample)
             noteEnd(d.isNumeric ? CMTimeAdd(pts, d) : pts)
         }
     }
@@ -580,6 +616,8 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
         // moment stop() was called; the last frame is held until then. Never
         // end before a sample already written finishes: the fragmented
         // writer fails to finalize (-16341) if the session cuts one short.
+        // Stopped while paused: the video ends where the pause began.
+        let end = CMTimeSubtract(end, samplePauses.paused(from: firstTime, to: end))
         let endTime = lastSampleEnd.isValid ? CMTimeMaximum(end, lastSampleEnd) : end
         videoInput?.markAsFinished()
         systemInput?.markAsFinished()

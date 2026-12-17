@@ -30,5 +30,13 @@ abstract class RecorderPlatform {
 
   Future<void> start(RecordingOptions options);
   Future<RecordedVideo> stop();
+
+  /// Stops adding to the recording until [resume]; the capture keeps
+  /// running so resuming needs no new consent. Does nothing when paused.
+  Future<void> pause();
+
+  /// Continues a paused recording. Does nothing when not paused.
+  Future<void> resume();
+
   Future<void> disposeVideo(RecordedVideo video) async {}
 }

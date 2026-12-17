@@ -24,9 +24,14 @@ class BixatScreenRecorder {
 
   static final RecorderPlatform _platform = createRecorderPlatform();
   static bool _recording = false;
+  static bool _paused = false;
 
-  /// Whether a recording started by this API is running.
+  /// Whether a recording started by this API is running (also while
+  /// paused).
   static bool get isRecording => _recording;
+
+  /// Whether the current recording is paused (see [pause]).
+  static bool get isPaused => _paused;
 
   /// **Web only** (null elsewhere): the MIME type of the current or last
   /// recording without codec parameters, e.g. `video/mp4` or `video/webm`.
@@ -89,6 +94,38 @@ class BixatScreenRecorder {
     }
     await _platform.start(options);
     _recording = true;
+    _paused = false;
+  }
+
+  /// Pauses the current recording. Nothing is recorded until [resume], and
+  /// the video continues without a gap: the paused time is left out of the
+  /// file, of [RecordedVideo.duration] and of the cursor track
+  /// ([RecordingOptions.cursorTrackPath]). The capture stays open, so
+  /// resuming asks for no new consent.
+  ///
+  /// Does nothing when already paused. Throws `not_recording` when no
+  /// recording is running. [stop] works while paused; the video then ends
+  /// where it was paused.
+  static Future<void> pause() async {
+    if (!_recording) {
+      throw ScreenRecorderException(
+          'not_recording', 'No recording in progress');
+    }
+    if (_paused) return;
+    await _platform.pause();
+    _paused = true;
+  }
+
+  /// Resumes a recording paused with [pause]. Does nothing when not paused.
+  /// Throws `not_recording` when no recording is running.
+  static Future<void> resume() async {
+    if (!_recording) {
+      throw ScreenRecorderException(
+          'not_recording', 'No recording in progress');
+    }
+    if (!_paused) return;
+    await _platform.resume();
+    _paused = false;
   }
 
   /// Stops recording and returns the finished video.
@@ -97,6 +134,7 @@ class BixatScreenRecorder {
       return await _platform.stop();
     } finally {
       _recording = false;
+      _paused = false;
     }
   }
 

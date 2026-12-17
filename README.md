@@ -30,7 +30,7 @@ or in `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  bixat_screen_recorder: ^0.4.1
+  bixat_screen_recorder: ^0.5.0
 ```
 
 Then follow [Platform setup](#platform-setup) for each platform you ship.
@@ -48,6 +48,8 @@ if (await BixatScreenRecorder.isSupported()) {
   ));
 
   // ...
+  await BixatScreenRecorder.pause(); // nothing is recorded meanwhile
+  await BixatScreenRecorder.resume(); // the video goes on without a gap
 
   final video = await BixatScreenRecorder.stop();
   print(video.path ?? video.url); // file path, or blob: URL on web
@@ -58,9 +60,10 @@ if (await BixatScreenRecorder.isSupported()) {
 final sources = await BixatScreenRecorder.supportedAudioSources();
 ```
 
-`start` and `stop` throw a `ScreenRecorderException` with one of these `code`
-values: `unsupported`, `permission_denied`, `already_recording`,
-`not_recording` (`stop()` without a recording), `cancelled` (the user closed
+`start`, `stop`, `pause` and `resume` throw a `ScreenRecorderException` with
+one of these `code` values: `unsupported`, `permission_denied`,
+`already_recording`, `not_recording` (`stop()`, `pause()` or `resume()`
+without a recording), `cancelled` (the user closed
 the system picker), `encoder_missing` (Linux: a GStreamer plugin isn't
 installed; the message names the package), or `failed`.
 
@@ -68,6 +71,22 @@ On Windows and Linux, `BixatScreenRecorder.onCaptureEnded` emits a reason when
 the OS ends the capture by itself (Wayland's "Stop sharing", a display
 unplugged). The recording is already finalized; call `stop()` as usual to get
 it.
+
+### Pause and resume
+
+`pause()` stops adding to the recording and `resume()` continues it, on every
+platform. The video has no gap: the paused time is left out of the file, of
+`RecordedVideo.duration` and of the cursor track, and audio and video stay in
+sync. The capture itself keeps running, so resuming shows no new consent
+dialog (Android, iOS, web, Wayland) and is instant.
+
+* `isPaused` tells whether the recording is paused; `isRecording` stays true
+  while paused.
+* Pausing when paused, or resuming when not paused, does nothing.
+* `stop()` works while paused: the video ends where the pause began.
+* Web: `MediaRecorder.pause()`; no chunks reach `onWebChunk` while paused.
+* Android: the video encoder is suspended while paused and restarts with a
+  key frame.
 
 ### Options
 
@@ -112,6 +131,8 @@ zoom to the cursor.
   top left (they can fall outside 0 to 1 if the pointer is on another
   display).
 * `t` is seconds since the video's first frame; earlier events are dropped.
+  It is video time: events during a pause are dropped, and the time paused
+  is not counted.
   `t`, `x` and `y` are written with exactly 6 decimals.
 * `k` is the cursor shape: `arrow`, `pointingHand`, `iBeam`, `crosshair`,
   `resizeLeftRight`, `resizeUpDown` or `closedHand`.
@@ -367,7 +388,9 @@ On desktop, `RecordedVideo.firstFrameHostTime` is when the first frame was
 captured, in seconds on the host's monotonic clock: `CACurrentMediaTime()` on
 macOS, `QueryPerformanceCounter` on Windows, `CLOCK_MONOTONIC` on Linux.
 Video time 0 is that moment. If you log your own events (cursor moves,
-clicks, key presses) with that clock, subtract it to get their video time.
+clicks, key presses) with that clock, subtract it to get their video time;
+if you paused, also subtract the time paused before each event (and drop
+events from inside a pause), as the recorder does for the video.
 It is `null` on mobile and web.
 
 ## Apps using this package
@@ -405,7 +428,7 @@ cd rust && cargo test --release -- --ignored --nocapture
 
 # The macOS recorder core has no Flutter dependency, so you can build it with
 # swiftc plus a small main.swift that calls MacScreenRecorder.start/stop:
-#   swiftc macos/bixat_screen_recorder/Sources/bixat_screen_recorder/{MacScreenRecorder,AudioMixer}.swift main.swift
+#   swiftc macos/bixat_screen_recorder/Sources/bixat_screen_recorder/{MacScreenRecorder,AudioMixer,CursorTracker,PauseTimeline}.swift main.swift
 
 # Example app
 cd example && flutter run -d macos   # or windows / linux / chrome / <device>

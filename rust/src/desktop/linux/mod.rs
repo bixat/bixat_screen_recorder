@@ -12,6 +12,10 @@
 //! ignored too); the cursor comes as metadata and is written to the cursor
 //! track (wayland.rs). On X11 x11_cursor.rs writes the cursor track from
 //! its own X connection.
+//!
+//! Pausing keeps the capture running: pipeline.rs drops the frames and
+//! audio captured while paused and moves later ones back, so the file has
+//! no gap.
 
 mod audio;
 mod cursor_log;
@@ -26,6 +30,7 @@ mod x11;
 mod x11_cursor;
 
 use super::common::bitrate::{default_kbps, fit_resolution};
+use super::common::pause::PauseClock;
 use super::common::{emit_ended, err, ErrorCode};
 use crate::api::recorder::{AudioMode, DisplayInfo, RecordingConfig, RecordingResult};
 use crate::desktop::cursor_input::MonitorRect;
@@ -180,6 +185,7 @@ fn start_x11(
     let (crop_w, crop_h) = (endx - startx + 1, endy - starty + 1);
     let (width, height) = fit_resolution(crop_w, crop_h, config.max_resolution);
     let source = ximagesrc(config, startx, starty, endx, endy)?;
+    let pauses = Arc::new(PauseClock::new());
     let recorder = Arc::new(pipeline::build(
         source,
         &EncodeSpec {
@@ -193,6 +199,7 @@ fn start_x11(
                 .unwrap_or_else(|| default_kbps(width, height, config.fps)),
             encoder,
             audio: config.audio,
+            pauses: pauses.clone(),
         },
     )?);
     // Before the pipeline plays, so the track covers the first frame; the
@@ -207,7 +214,7 @@ fn start_x11(
                 width: f64::from(crop_w),
                 height: f64::from(crop_h),
             };
-            X11CursorTracker::start(path, area)
+            X11CursorTracker::start(path, area, pauses.clone())
         })
         .transpose()
         .map_err(|e| err(ErrorCode::Failed, format!("cursor track: {e}")))?;
@@ -237,6 +244,25 @@ pub(crate) fn stop_recording() -> anyhow::Result<RecordingResult> {
         .thread
         .join()
         .map_err(|_| err(ErrorCode::Failed, "the recording thread panicked"))?
+}
+
+pub(crate) fn pause_recording() -> anyhow::Result<()> {
+    with_recorder(|r| r.pause())
+}
+
+pub(crate) fn resume_recording() -> anyhow::Result<()> {
+    with_recorder(|r| r.resume())
+}
+
+fn with_recorder(f: impl FnOnce(&Recorder)) -> anyhow::Result<()> {
+    let slot = RECORDING
+        .lock()
+        .map_err(|_| err(ErrorCode::Failed, "recorder state is poisoned"))?;
+    let recording = slot
+        .as_ref()
+        .ok_or_else(|| err(ErrorCode::NotRecording, "no recording in progress"))?;
+    f(&recording.recorder);
+    Ok(())
 }
 
 fn ximagesrc(

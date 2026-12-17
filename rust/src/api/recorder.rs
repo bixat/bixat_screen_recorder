@@ -107,6 +107,19 @@ pub fn stop_recording() -> anyhow::Result<RecordingResult> {
     desktop::stop_recording()
 }
 
+/// Pauses the recording: nothing captured until [`resume_recording`] goes
+/// into the file, and the video continues without a gap. Does nothing when
+/// already paused; `not_recording:` when nothing is recording.
+pub fn pause_recording() -> anyhow::Result<()> {
+    desktop::pause_recording()
+}
+
+/// Resumes a paused recording. Does nothing when not paused;
+/// `not_recording:` when nothing is recording.
+pub fn resume_recording() -> anyhow::Result<()> {
+    desktop::resume_recording()
+}
+
 /// Seconds on the clock used for `first_frame_host_time`: QueryPerformanceCounter
 /// on Windows, `CLOCK_MONOTONIC` on Linux. 0 on other OSes.
 pub fn host_time_now() -> f64 {

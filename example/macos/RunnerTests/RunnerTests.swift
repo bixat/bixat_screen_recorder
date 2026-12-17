@@ -1,4 +1,5 @@
 import Cocoa
+import CoreMedia
 import FlutterMacOS
 import XCTest
 
@@ -162,6 +163,78 @@ class RunnerTests: XCTestCase {
     let first = try JSONSerialization.jsonObject(with: Data(lines[0].utf8)) as! [String: Any]
     XCTAssertLessThan(first["t"] as! Double, 0.1)
     XCTAssertGreaterThanOrEqual(first["t"] as! Double, 0)
+  }
+
+  // MARK: - Pauses (PauseTimeline.swift)
+
+  private func t(_ s: Double) -> CMTime { CMTime(seconds: s, preferredTimescale: 1_000_000) }
+
+  func testPauseAndResumeToggleOnce() {
+    let p = PauseTimeline()
+    XCTAssertFalse(p.isPaused)
+    XCTAssertFalse(p.resume(at: t(1)))
+    XCTAssertTrue(p.pause(at: t(1)))
+    XCTAssertFalse(p.pause(at: t(1.5)))
+    XCTAssertTrue(p.isPaused)
+    XCTAssertTrue(p.resume(at: t(2)))
+    XCTAssertFalse(p.isPaused)
+  }
+
+  func testShiftedSkipsPauses() {
+    let p = PauseTimeline()
+    p.pause(at: t(12))
+    p.resume(at: t(15))
+    p.pause(at: t(20))
+    p.resume(at: t(21))
+    let first = t(10)
+    XCTAssertEqual(p.shifted(t(11), since: first), t(11))
+    XCTAssertNil(p.shifted(t(12), since: first))
+    XCTAssertNil(p.shifted(t(14.9), since: first))
+    XCTAssertEqual(p.shifted(t(15), since: first), t(12))
+    XCTAssertNil(p.shifted(t(20.5), since: first))
+    XCTAssertEqual(p.shifted(t(22), since: first), t(18))
+    XCTAssertEqual(p.paused(from: first, to: t(30)), t(4))
+  }
+
+  func testAnOpenPauseCountsUpToTheEnd() {
+    let p = PauseTimeline()
+    p.pause(at: t(5))
+    XCTAssertTrue(p.isPaused(at: t(100)))
+    XCTAssertEqual(p.paused(from: t(0), to: t(7)), t(2))
+  }
+
+  func testRetimeMovesEveryTimestampBack() throws {
+    var timing = CMSampleTimingInfo(
+      duration: t(0.5), presentationTimeStamp: t(10), decodeTimeStamp: .invalid)
+    var sample: CMSampleBuffer?
+    XCTAssertEqual(
+      CMSampleBufferCreateReady(
+        allocator: nil, dataBuffer: nil, formatDescription: nil, sampleCount: 1,
+        sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 0,
+        sampleSizeArray: nil, sampleBufferOut: &sample), noErr)
+    let moved = try XCTUnwrap(PauseTimeline.retime(sample!, by: t(3)))
+    XCTAssertEqual(CMSampleBufferGetPresentationTimeStamp(moved), t(7))
+    XCTAssertEqual(CMSampleBufferGetDuration(moved), t(0.5))
+    XCTAssertTrue(PauseTimeline.retime(sample!, by: .zero) === sample!)
+  }
+
+  func testCursorEventsInPausesDropAndLaterOnesMoveBack() throws {
+    let path = tempPath()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let pauses = PauseTimeline()
+    let file = try CursorTrackFile(path: path)
+    file.pauses = pauses
+    file.setFirstFrame(100)
+    file.sample(hostTime: 100.5, x: 0.1, y: 0.1, kind: "arrow")
+    pauses.pause(at: t(101))
+    file.click(hostTime: 101.5, x: 0.2, y: 0.2, button: 0)  // paused: dropped
+    pauses.resume(at: t(103))
+    file.sample(hostTime: 103.25, x: 0.3, y: 0.3, kind: "iBeam")
+    file.close()
+    XCTAssertEqual(
+      try String(contentsOfFile: path, encoding: .utf8),
+      #"{"t":0.500000,"x":0.100000,"y":0.100000,"k":"arrow"}"# + "\n"
+        + #"{"t":1.250000,"x":0.300000,"y":0.300000,"k":"iBeam"}"# + "\n")
   }
 
   func testTrackerRejectsAnUnknownDisplay() {

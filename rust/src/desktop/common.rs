@@ -6,6 +6,8 @@
 pub(crate) mod audio_mix;
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub(crate) mod bitrate;
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+pub(crate) mod pause;
 // Only Windows scales frames on the CPU.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) mod scale;

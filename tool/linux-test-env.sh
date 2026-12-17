@@ -8,6 +8,14 @@
 #   tool/linux-test-env.sh cargo test --test linux_smoke -- --nocapture
 set -euo pipefail
 
+# Before PulseAudio: it puts its socket under XDG_RUNTIME_DIR, and clients
+# look for it there, so the variable must not change after it starts.
+if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
+  XDG_RUNTIME_DIR="$(mktemp -d)"
+  export XDG_RUNTIME_DIR
+fi
+chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
+
 if ! pactl info >/dev/null 2>&1; then
   # Root in Docker: PulseAudio warns but runs.
   pulseaudio --daemonize=yes --exit-idle-time=-1 --log-target=stderr \
@@ -24,11 +32,6 @@ fi
 # PipeWire for the Wayland stream tests (the portal itself needs a real
 # desktop; the tests connect to the daemon directly).
 if command -v pipewire >/dev/null && command -v wireplumber >/dev/null; then
-  if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
-    XDG_RUNTIME_DIR="$(mktemp -d)"
-    export XDG_RUNTIME_DIR
-  fi
-  chmod 700 "$XDG_RUNTIME_DIR"
   if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && command -v dbus-daemon >/dev/null; then
     DBUS_SESSION_BUS_ADDRESS="$(dbus-daemon --session --fork --print-address)"
     export DBUS_SESSION_BUS_ADDRESS

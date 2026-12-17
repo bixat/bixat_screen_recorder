@@ -48,8 +48,11 @@ class _RecorderPageState extends State<RecorderPage> {
 
   bool _busy = false;
   bool _recording = false;
+  bool _paused = false;
   Duration _elapsed = Duration.zero;
   Timer? _ticker;
+  /// Recorded time: stopped while paused, like the video.
+  final Stopwatch _clock = Stopwatch();
   RecordedVideo? _last;
   String? _error;
 
@@ -93,11 +96,34 @@ class _RecorderPageState extends State<RecorderPage> {
             : null,
         keepWebChunks: !_streamChunks,
       ));
-      final started = DateTime.now();
+      _clock
+        ..reset()
+        ..start();
       _ticker = Timer.periodic(const Duration(milliseconds: 250), (_) {
-        setState(() => _elapsed = DateTime.now().difference(started));
+        setState(() => _elapsed = _clock.elapsed);
       });
-      setState(() => _recording = true);
+      setState(() {
+        _recording = true;
+        _paused = false;
+      });
+    } on ScreenRecorderException catch (e) {
+      setState(() => _error = '${e.code}: ${e.message}');
+    } finally {
+      setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _togglePause() async {
+    setState(() => _busy = true);
+    try {
+      if (_paused) {
+        await BixatScreenRecorder.resume();
+        _clock.start();
+      } else {
+        await BixatScreenRecorder.pause();
+        _clock.stop();
+      }
+      setState(() => _paused = BixatScreenRecorder.isPaused);
     } on ScreenRecorderException catch (e) {
       setState(() => _error = '${e.code}: ${e.message}');
     } finally {
@@ -107,6 +133,7 @@ class _RecorderPageState extends State<RecorderPage> {
 
   Future<void> _stop() async {
     _ticker?.cancel();
+    _clock.stop();
     setState(() => _busy = true);
     try {
       final previous = _last;
@@ -121,6 +148,7 @@ class _RecorderPageState extends State<RecorderPage> {
       setState(() {
         _busy = false;
         _recording = false;
+        _paused = false;
         _elapsed = Duration.zero;
       });
     }
@@ -245,6 +273,14 @@ class _RecorderPageState extends State<RecorderPage> {
               backgroundColor: _recording ? Colors.red : null,
             ),
           ),
+          if (_recording) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _togglePause,
+              icon: Icon(_paused ? Icons.play_arrow : Icons.pause),
+              label: Text(_paused ? 'Resume' : 'Pause'),
+            ),
+          ],
           if (_error != null) ...[
             const SizedBox(height: 12),
             Text(_error!, style: const TextStyle(color: Colors.red)),

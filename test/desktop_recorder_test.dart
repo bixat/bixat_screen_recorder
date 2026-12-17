@@ -44,6 +44,21 @@ class FakeRustApi implements DesktopRustApi {
     return stopResult!;
   }
 
+  final calls = <String>[];
+  Object? pauseError;
+
+  @override
+  Future<void> pauseRecording() async {
+    if (pauseError != null) throw pauseError!;
+    calls.add('pause');
+  }
+
+  @override
+  Future<void> resumeRecording() async {
+    if (pauseError != null) throw pauseError!;
+    calls.add('resume');
+  }
+
   @override
   Stream<rust.CaptureEvent> captureEvents() => events.stream;
 }
@@ -114,6 +129,23 @@ void main() {
       throwsA(isA<ScreenRecorderException>()
           .having((e) => e.code, 'code', 'not_recording')
           .having((e) => e.message, 'message', 'no recording in progress')),
+    );
+  });
+
+  test('pause and resume reach Rust', () async {
+    await recorder.pause();
+    await recorder.resume();
+    expect(api.calls, ['pause', 'resume']);
+  });
+
+  test('pause while idle is not_recording', () async {
+    api.pauseError =
+        AnyhowException('not_recording: no recording in progress');
+
+    await expectLater(
+      recorder.pause(),
+      throwsA(isA<ScreenRecorderException>()
+          .having((e) => e.code, 'code', 'not_recording')),
     );
   });
 

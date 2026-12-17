@@ -21,4 +21,8 @@ class _Unsupported extends RecorderPlatform {
   Future<void> start(RecordingOptions options) async => _fail();
   @override
   Future<RecordedVideo> stop() async => _fail();
+  @override
+  Future<void> pause() async => _fail();
+  @override
+  Future<void> resume() async => _fail();
 }

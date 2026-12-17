@@ -20,6 +20,7 @@ use super::pw_stream::{self, CursorMeta, Frame, PwStream, StreamHandler, StreamS
 use super::spa_pod::VideoInfo;
 use crate::api::recorder::RecordingConfig;
 use crate::desktop::common::bitrate::{default_kbps, fit_resolution};
+use crate::desktop::common::pause::PauseClock;
 use crate::desktop::common::{err, ErrorCode};
 use crate::desktop::cursor_track::CursorTrackWriter;
 use ashpd::desktop::screencast::CursorMode;
@@ -306,12 +307,18 @@ fn push_frames(shared: &Shared, appsrc: &gst_app::AppSrc, info: VideoInfo) {
 /// The cursor track for a session in `mode`: a [`CursorLog`] when the
 /// cursor comes as metadata, else nothing to log (the file stays empty).
 /// The bool is `cursor_embedded`.
-fn cursor_track(path: Option<&str>, mode: CursorMode) -> anyhow::Result<(Option<CursorLog>, bool)> {
+fn cursor_track(
+    path: Option<&str>,
+    mode: CursorMode,
+    pauses: Arc<PauseClock>,
+) -> anyhow::Result<(Option<CursorLog>, bool)> {
     let embedded = mode == CursorMode::EMBEDDED;
     let Some(path) = path else {
         return Ok((None, embedded));
     };
-    let writer = CursorTrackWriter::create(path).map_err(|e| err(ErrorCode::Failed, e))?;
+    let writer = CursorTrackWriter::create(path)
+        .map_err(|e| err(ErrorCode::Failed, e))?
+        .with_pauses(pauses);
     if mode == CursorMode::METADATA {
         Ok((
             Some(CursorLog::new(writer, cursor_log::load_theme())),
@@ -407,8 +414,12 @@ fn record(
     source: Source,
     portal: Option<PortalSession>,
 ) -> anyhow::Result<(Arc<Recorder>, Capture)> {
-    let (cursor, cursor_embedded) =
-        cursor_track(config.cursor_track_path.as_deref(), source.cursor_mode)?;
+    let pauses = Arc::new(PauseClock::new());
+    let (cursor, cursor_embedded) = cursor_track(
+        config.cursor_track_path.as_deref(),
+        source.cursor_mode,
+        pauses.clone(),
+    )?;
     let shared = Arc::new(Shared {
         fps: config.fps,
         format: Mutex::new(None),
@@ -492,6 +503,7 @@ fn record(
                 .unwrap_or_else(|| default_kbps(width, height, config.fps)),
             encoder,
             audio: config.audio,
+            pauses,
         },
     )?);
     let _ = shared.recorder.set(recorder.clone());
@@ -517,7 +529,8 @@ mod tests {
     fn embedded_fallback_leaves_an_empty_track() {
         let path = temp_path("embedded");
         std::fs::write(&path, "stale\n").unwrap();
-        let (log, embedded) = cursor_track(Some(&path), CursorMode::EMBEDDED).unwrap();
+        let (log, embedded) =
+            cursor_track(Some(&path), CursorMode::EMBEDDED, Default::default()).unwrap();
         assert!(log.is_none());
         assert!(embedded);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
@@ -526,17 +539,18 @@ mod tests {
     #[test]
     fn metadata_mode_logs_the_cursor() {
         let path = temp_path("metadata");
-        let (log, embedded) = cursor_track(Some(&path), CursorMode::METADATA).unwrap();
+        let (log, embedded) =
+            cursor_track(Some(&path), CursorMode::METADATA, Default::default()).unwrap();
         assert!(log.is_some());
         assert!(!embedded);
     }
 
     #[test]
     fn no_track_path_writes_nothing() {
-        let (log, embedded) = cursor_track(None, CursorMode::HIDDEN).unwrap();
+        let (log, embedded) = cursor_track(None, CursorMode::HIDDEN, Default::default()).unwrap();
         assert!(log.is_none());
         assert!(!embedded);
-        let (_, embedded) = cursor_track(None, CursorMode::EMBEDDED).unwrap();
+        let (_, embedded) = cursor_track(None, CursorMode::EMBEDDED, Default::default()).unwrap();
         assert!(embedded);
     }
 

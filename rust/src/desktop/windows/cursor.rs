@@ -16,6 +16,7 @@
 //! makes them relative to the first frame.
 
 use super::host_time_now;
+use crate::desktop::common::pause::PauseClock;
 use crate::desktop::cursor_input::{
     drain_clicks, normalize, MonitorRect, RawClick, WindowsCursorKinds,
 };
@@ -65,8 +66,11 @@ impl CursorTracker {
         path: &str,
         monitor: HMONITOR,
         exclude_own_windows: bool,
+        pauses: Arc<PauseClock>,
     ) -> anyhow::Result<Self> {
-        let writer: SharedWriter = Arc::new(Mutex::new(CursorTrackWriter::create(path)?));
+        let writer: SharedWriter = Arc::new(Mutex::new(
+            CursorTrackWriter::create(path)?.with_pauses(pauses),
+        ));
         let rect = physical_rect(monitor)
             .ok_or_else(|| anyhow::anyhow!("cannot read the monitor's rectangle"))?;
         let stop = Arc::new(AtomicBool::new(false));

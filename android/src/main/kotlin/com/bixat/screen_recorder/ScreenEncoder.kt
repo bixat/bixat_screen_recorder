@@ -12,6 +12,7 @@ import android.media.MediaMuxer
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.os.Build
+import android.os.Bundle
 import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -20,17 +21,30 @@ import java.nio.ByteOrder
  * MediaMuxer that can be fed from several encoder threads. The muxer can only
  * start once every track's format is known, so samples that arrive earlier
  * are buffered.
+ *
+ * Pauses: samples from inside a pause are dropped and later ones move back by
+ * the time paused (see [PauseClock]). After dropping video, the track waits
+ * for a key frame, so no frame refers to one that is missing.
  */
-internal class SampleMuxer(path: String, private val expectedTracks: Int) {
+internal class SampleMuxer(
+    path: String,
+    private val expectedTracks: Int,
+    private val pauses: PauseClock,
+) {
     private val muxer = MediaMuxer(path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     private val pending = ArrayList<Triple<Int, ByteBuffer, MediaCodec.BufferInfo>>()
     private var added = 0
     private var started = false
     private var finished = false
+    private val videoTracks = HashSet<Int>()
+    private val waitingForKeyFrame = HashSet<Int>()
 
     @Synchronized
     fun addTrack(format: MediaFormat): Int {
         val track = muxer.addTrack(format)
+        if (format.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) {
+            videoTracks.add(track)
+        }
         if (++added == expectedTracks) {
             muxer.start()
             started = true
@@ -41,8 +55,21 @@ internal class SampleMuxer(path: String, private val expectedTracks: Int) {
     }
 
     @Synchronized
-    fun write(track: Int, data: ByteBuffer, info: MediaCodec.BufferInfo) {
+    fun write(track: Int, data: ByteBuffer, sample: MediaCodec.BufferInfo) {
         if (finished) return
+        val pts = sample.presentationTimeUs
+        if (pauses.isPausedAt(pts)) {
+            if (track in videoTracks) waitingForKeyFrame.add(track)
+            return
+        }
+        if (track in waitingForKeyFrame) {
+            if (sample.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME == 0) return
+            waitingForKeyFrame.remove(track)
+        }
+        val shift = pauses.pausedBefore(pts)
+        val info = if (shift == 0L) sample else MediaCodec.BufferInfo().apply {
+            set(sample.offset, sample.size, pts - shift, sample.flags)
+        }
         if (started) {
             muxer.writeSampleData(track, data, info)
             return
@@ -139,6 +166,21 @@ internal class VideoEncoder(width: Int, height: Int, fps: Int, bitrateKbps: Int?
         }
     }
 
+    /**
+     * While suspended the encoder drops the frames it gets; on resuming it
+     * makes the next frame a key frame.
+     */
+    fun setSuspended(suspended: Boolean) {
+        try {
+            codec.setParameters(Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_SUSPEND, if (suspended) 1 else 0)
+                if (!suspended) putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            })
+        } catch (_: IllegalStateException) {
+            // stopping
+        }
+    }
+
     fun start(muxer: SampleMuxer) {
         codec.start()
         thread = Thread({
@@ -172,7 +214,12 @@ internal class VideoEncoder(width: Int, height: Int, fps: Int, bitrateKbps: Int?
  * Android 10+), mixes them into one stereo PCM stream and encodes AAC.
  */
 @SuppressLint("MissingPermission") // RECORD_AUDIO is checked by the plugin before starting
-internal class AudioEncoder(projection: MediaProjection, mic: Boolean, system: Boolean) {
+internal class AudioEncoder(
+    projection: MediaProjection,
+    mic: Boolean,
+    system: Boolean,
+    private val pauses: PauseClock,
+) {
     companion object {
         const val SAMPLE_RATE = 44_100
         private const val CHUNK = 1024 // frames per read (~23 ms)
@@ -286,12 +333,20 @@ internal class AudioEncoder(projection: MediaProjection, mic: Boolean, system: B
                 val lagUs = (nowUs - CHUNK_US) - (baseUs + frames * 1_000_000L / SAMPLE_RATE)
                 if (lagUs > 200_000) {
                     repeat((lagUs / CHUNK_US).toInt()) {
-                        feed(silence, baseUs + frames * 1_000_000L / SAMPLE_RATE, false, muxer, info, track)
+                        val ptsUs = baseUs + frames * 1_000_000L / SAMPLE_RATE
+                        if (!pauses.isPausedAt(ptsUs)) feed(silence, ptsUs, false, muxer, info, track)
                         frames += CHUNK
                     }
                 } else if (lagUs < -100_000) {
                     // The source delivered a backlog after a stall we already
                     // padded: drop it rather than letting audio run ahead of video.
+                    continue
+                }
+                // Paused: the clock goes on (so nothing is padded on resume)
+                // but nothing is encoded.
+                val chunkUs = baseUs + frames * 1_000_000L / SAMPLE_RATE
+                if (pauses.isPausedAt(chunkUs)) {
+                    frames += CHUNK
                     continue
                 }
 
@@ -302,7 +357,7 @@ internal class AudioEncoder(projection: MediaProjection, mic: Boolean, system: B
                     out[2 * i] = (l + m).coerceIn(-32768, 32767).toShort()
                     out[2 * i + 1] = (r + m).coerceIn(-32768, 32767).toShort()
                 }
-                feed(out, baseUs + frames * 1_000_000L / SAMPLE_RATE, false, muxer, info, track)
+                feed(out, chunkUs, false, muxer, info, track)
                 frames += CHUNK
             }
             feed(silence, maxOf(baseUs, 0) + frames * 1_000_000L / SAMPLE_RATE, true, muxer, info, track)

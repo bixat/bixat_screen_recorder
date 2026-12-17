@@ -6,6 +6,9 @@
 //! clock), timestamps on the QueryPerformanceCounter clock relative to the
 //! first frame, and pulls audio up to "now" on each tick. `stop_recording`
 //! signals the thread and joins it; it finalizes and remuxes the file.
+//! While paused (`pause_recording`) the clock stops: no frames are written
+//! and captured audio is thrown away, so the video continues without a gap
+//! on resume.
 //! With `cursor_track_path`, cursor.rs samples the cursor and hooks clicks
 //! while recording.
 
@@ -17,6 +20,7 @@ mod exclude;
 mod support;
 
 use super::common::bitrate::default_kbps;
+use super::common::pause::PauseClock;
 use super::common::{emit_ended, err, ErrorCode};
 use crate::api::recorder::{AudioMode, DisplayInfo, RecordingConfig, RecordingResult};
 use audio::{AudioInput, SAMPLE_RATE};
@@ -35,6 +39,7 @@ const FIRST_FRAME_TIMEOUT_SECS: f64 = 10.0;
 
 struct Recording {
     stop: Arc<AtomicBool>,
+    pauses: Arc<PauseClock>,
     thread: JoinHandle<anyhow::Result<RecordingResult>>,
 }
 
@@ -91,16 +96,22 @@ pub(crate) fn start_recording(config: RecordingConfig) -> anyhow::Result<()> {
     }
 
     let stop = Arc::new(AtomicBool::new(false));
+    let pauses = Arc::new(PauseClock::new());
     let (ready_tx, ready_rx) = mpsc::channel();
     let thread = std::thread::Builder::new()
         .name("bixat-recorder".into())
         .spawn({
             let stop = stop.clone();
-            move || record(config, display, &stop, ready_tx)
+            let pauses = pauses.clone();
+            move || record(config, display, &stop, pauses, ready_tx)
         })?;
     match ready_rx.recv() {
         Ok(Ok(())) => {
-            *slot = Some(Recording { stop, thread });
+            *slot = Some(Recording {
+                stop,
+                pauses,
+                thread,
+            });
             Ok(())
         }
         Ok(Err(e)) => {
@@ -130,6 +141,25 @@ pub(crate) fn stop_recording() -> anyhow::Result<RecordingResult> {
         .map_err(|_| err(ErrorCode::Failed, "the recording thread panicked"))?
 }
 
+pub(crate) fn pause_recording() -> anyhow::Result<()> {
+    with_pauses(|p| p.pause(host_time_now()))
+}
+
+pub(crate) fn resume_recording() -> anyhow::Result<()> {
+    with_pauses(|p| p.resume(host_time_now()))
+}
+
+fn with_pauses(f: impl FnOnce(&PauseClock) -> bool) -> anyhow::Result<()> {
+    let slot = RECORDING
+        .lock()
+        .map_err(|_| err(ErrorCode::Failed, "recorder state is poisoned"))?;
+    let recording = slot
+        .as_ref()
+        .ok_or_else(|| err(ErrorCode::NotRecording, "no recording in progress"))?;
+    f(&recording.pauses);
+    Ok(())
+}
+
 /// Everything set up by [`record`] before it reports "started".
 struct Pipeline {
     capture: Capture,
@@ -138,10 +168,15 @@ struct Pipeline {
     audio: Option<AudioInput>,
     /// Writes the cursor track when `cursor_track_path` is set.
     cursor: Option<CursorTracker>,
+    pauses: Arc<PauseClock>,
     fps: u32,
 }
 
-fn setup(config: &RecordingConfig, display: usize) -> anyhow::Result<Pipeline> {
+fn setup(
+    config: &RecordingConfig,
+    display: usize,
+    pauses: Arc<PauseClock>,
+) -> anyhow::Result<Pipeline> {
     let monitors = support::monitors();
     let monitor = monitors
         .get(display)
@@ -169,7 +204,14 @@ fn setup(config: &RecordingConfig, display: usize) -> anyhow::Result<Pipeline> {
     let cursor = config
         .cursor_track_path
         .as_deref()
-        .map(|path| CursorTracker::start(path, monitor.handle, config.exclude_this_app))
+        .map(|path| {
+            CursorTracker::start(
+                path,
+                monitor.handle,
+                config.exclude_this_app,
+                pauses.clone(),
+            )
+        })
         .transpose()
         .map_err(|e| err(ErrorCode::Failed, format!("cursor track: {e}")))?;
     // Last: frames (and the video's time 0) only start once everything else
@@ -183,6 +225,7 @@ fn setup(config: &RecordingConfig, display: usize) -> anyhow::Result<Pipeline> {
         encoder,
         audio,
         cursor,
+        pauses,
         fps: config.fps,
     })
 }
@@ -192,6 +235,7 @@ fn record(
     config: RecordingConfig,
     display: usize,
     stop: &AtomicBool,
+    pauses: Arc<PauseClock>,
     ready: mpsc::Sender<anyhow::Result<()>>,
 ) -> anyhow::Result<RecordingResult> {
     let _com = Com::init();
@@ -210,7 +254,7 @@ fn record(
     };
     // Before the capture starts, so the first frame already hides them.
     let excluded = config.exclude_this_app.then(exclude::exclude_own_windows);
-    let mut pipeline = match setup(&config, display) {
+    let mut pipeline = match setup(&config, display, pauses) {
         Ok(p) => p,
         Err(e) => {
             let message = e.to_string();
@@ -324,7 +368,17 @@ fn encode_loop(p: &mut Pipeline, stop: &AtomicBool, written: &mut u64) -> anyhow
     let mut audio_frames: u64 = 0;
     loop {
         let finishing = stop.load(Ordering::SeqCst) || p.shared.closed.load(Ordering::SeqCst);
-        let now = host_time_now();
+        let host = host_time_now();
+        if !finishing && p.pauses.is_paused_at(host) {
+            // The clock stands still; what is heard meanwhile is not kept.
+            if let Some(audio) = &p.audio {
+                audio.clear();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        // Time in the video: host time minus the time spent paused.
+        let now = host - p.pauses.paused_between(first, host);
         let due = first + next as f64 / fps as f64;
         if !finishing && now < due {
             std::thread::sleep(Duration::from_secs_f64((due - now).min(0.005)));

@@ -10,8 +10,8 @@
 #![cfg(target_os = "linux")]
 
 use bixat_screen_recorder::api::recorder::{
-    get_displays, host_time_now, is_supported, start_recording, stop_recording, supported_audio,
-    AudioMode, RecordingConfig, RecordingResult,
+    get_displays, host_time_now, is_supported, pause_recording, resume_recording, start_recording,
+    stop_recording, supported_audio, AudioMode, RecordingConfig, RecordingResult,
 };
 use gstreamer as gst;
 use gstreamer_pbutils as pbutils;
@@ -135,6 +135,64 @@ fn records_two_seconds_x11() {
     assert_eq!(p.audio_streams, 0);
     assert!(!is_fragmented(&r.path), "the file is still fragmented");
     assert!(!std::path::Path::new(&format!("{}.tmp", r.path)).exists());
+    let _ = std::fs::remove_file(&r.path);
+}
+
+#[test]
+fn pauses_leave_no_gap() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if !supported() {
+        return;
+    }
+    // With audio when Pulse is there: both tracks must skip the pause.
+    let audio = if supported_audio().contains(&AudioMode::Mic) {
+        AudioMode::Mic
+    } else {
+        AudioMode::None
+    };
+    assert!(pause_recording().is_err(), "pause without a recording");
+    start_recording(config("paused", audio)).expect("start_recording");
+    std::thread::sleep(Duration::from_millis(1500));
+    pause_recording().expect("pause_recording");
+    pause_recording().expect("pausing twice does nothing");
+    std::thread::sleep(Duration::from_millis(2000));
+    resume_recording().expect("resume_recording");
+    resume_recording().expect("resuming twice does nothing");
+    std::thread::sleep(Duration::from_millis(1500));
+    let r = stop_recording().expect("stop_recording");
+    let seconds = r.duration_ms as f64 / 1000.0;
+    assert!(
+        (2.7..=3.5).contains(&seconds),
+        "duration_ms = {} (the 2 s pause must not count)",
+        r.duration_ms
+    );
+    let p = probe(&r.path);
+    assert!(
+        (2.5..=3.6).contains(&p.seconds),
+        "file duration {}",
+        p.seconds
+    );
+    assert_eq!(p.audio_streams, usize::from(audio != AudioMode::None));
+    let _ = std::fs::remove_file(&r.path);
+}
+
+#[test]
+fn stop_while_paused_ends_at_the_pause() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if !supported() {
+        return;
+    }
+    start_recording(config("stop_paused", AudioMode::None)).expect("start_recording");
+    std::thread::sleep(Duration::from_millis(1500));
+    pause_recording().expect("pause_recording");
+    std::thread::sleep(Duration::from_millis(1500));
+    let r = stop_recording().expect("stop_recording");
+    let seconds = r.duration_ms as f64 / 1000.0;
+    assert!(
+        (1.2..=2.0).contains(&seconds),
+        "duration_ms = {}",
+        r.duration_ms
+    );
     let _ = std::fs::remove_file(&r.path);
 }
 

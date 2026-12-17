@@ -29,6 +29,10 @@ public class BixatScreenRecorderPlugin: NSObject, FlutterPlugin {
         case "start":
             let args = call.arguments as? [String: Any] ?? [:]
             recorder.start(options: RecorderOptions(args)) { error in result(error) }
+        case "pause":
+            result(recorder.setPaused(true))
+        case "resume":
+            result(recorder.setPaused(false))
         case "stop":
             recorder.stop { info, error in result(error ?? info) }
         default:
@@ -75,6 +79,14 @@ final class InAppScreenRecorder {
     private var sessionStarted = false
     private var firstTime = CMTime.invalid
     private var lastTime = CMTime.invalid
+    /// Latest end of an appended sample, as captured (before retiming).
+    private var lastCapturedEnd = CMTime.invalid
+    /// Set by `setPaused`; samples are dropped while true.
+    private var pauseRequested = false
+    /// The pauses on the samples' own clock: a pause starts where the last
+    /// kept sample ended and ends at the first sample after resuming, so
+    /// this doesn't depend on which clock ReplayKit stamps samples with.
+    private var pauses = PauseTimeline()
     private var size = CGSize.zero
     private var options = RecorderOptions([:])
     private var url: URL?
@@ -170,6 +182,16 @@ final class InAppScreenRecorder {
         }
     }
 
+    /// Pauses or resumes the running recording. Nil on success.
+    func setPaused(_ paused: Bool) -> FlutterError? {
+        guard isRecording else {
+            return FlutterError(
+                code: "not_recording", message: "No recording in progress", details: nil)
+        }
+        queue.async { self.pauseRequested = paused }
+        return nil
+    }
+
     // MARK: - Writer (on `queue`)
 
     private func reset() {
@@ -181,36 +203,67 @@ final class InAppScreenRecorder {
         sessionStarted = false
         firstTime = .invalid
         lastTime = .invalid
+        lastCapturedEnd = .invalid
+        pauseRequested = false
+        pauses = PauseTimeline()
         size = .zero
+    }
+
+    /// `sample` moved back by the time paused, or nil to drop it (paused,
+    /// or captured before the pause ended).
+    private func unpaused(_ sample: CMSampleBuffer) -> (CMSampleBuffer, CMTime)? {
+        let captured = CMSampleBufferGetPresentationTimeStamp(sample)
+        if pauseRequested {
+            if !pauses.isPaused {
+                pauses.pause(
+                    at: lastCapturedEnd.isValid ? CMTimeMaximum(captured, lastCapturedEnd) : captured)
+            }
+            return nil
+        }
+        if pauses.isPaused { pauses.resume(at: captured) }
+        guard let pts = pauses.shifted(captured, since: firstTime),
+            let moved = PauseTimeline.retime(sample, by: CMTimeSubtract(captured, pts))
+        else { return nil }
+        return (moved, pts)
+    }
+
+    private func noteCaptured(_ sample: CMSampleBuffer) {
+        let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+        let d = CMSampleBufferGetDuration(sample)
+        let end = d.isNumeric ? CMTimeAdd(pts, d) : pts
+        if !lastCapturedEnd.isValid || end > lastCapturedEnd { lastCapturedEnd = end }
     }
 
     private func append(_ sample: CMSampleBuffer, type: RPSampleBufferType) {
         guard let writer = writer, writer.status != .failed else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample)
 
+        // Paused before the first frame: wait for one after resuming.
+        if !sessionStarted && pauseRequested { return }
+        if type == .video, !sessionStarted {
+            guard setupInputs(firstFrame: sample, writer: writer) else { return }
+            guard writer.startWriting() else { return }
+            writer.startSession(atSourceTime: pts)
+            sessionStarted = true
+            firstTime = pts
+        }
+        guard sessionStarted, let (moved, shifted) = unpaused(sample) else { return }
+
         switch type {
         case .video:
-            if !sessionStarted {
-                guard setupInputs(firstFrame: sample, writer: writer) else { return }
-                guard writer.startWriting() else { return }
-                writer.startSession(atSourceTime: pts)
-                sessionStarted = true
-                firstTime = pts
-            }
-            if let input = videoInput, input.isReadyForMoreMediaData, input.append(sample) {
-                lastTime = pts
+            if let input = videoInput, input.isReadyForMoreMediaData, input.append(moved) {
+                lastTime = shifted
+                noteCaptured(sample)
             }
         case .audioMic:
-            if sessionStarted, let input = micInput, input.isReadyForMoreMediaData,
-                input.append(sample)
-            {
+            if let input = micInput, input.isReadyForMoreMediaData, input.append(moved) {
                 audioSamples += 1
+                noteCaptured(sample)
             }
         case .audioApp:
-            if sessionStarted, let input = appAudioInput, input.isReadyForMoreMediaData,
-                input.append(sample)
-            {
+            if let input = appAudioInput, input.isReadyForMoreMediaData, input.append(moved) {
                 audioSamples += 1
+                noteCaptured(sample)
             }
         @unknown default:
             break
