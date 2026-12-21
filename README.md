@@ -160,7 +160,10 @@ Tab, arrows and Backspace on their own are never written, so a password
 typed anywhere is not recorded and its length is not revealed. The filter
 runs in the OS keyboard hook, before a press is queued or written. Time spent
 paused is left out like the rest of the track. On Windows, Ctrl+Alt without
-Win is treated as AltGr and dropped.
+Win is treated as AltGr and dropped. On macOS, Option is the AltGr
+equivalent (`@ € [ ] { } | \ ~` on German/French/Nordic layouts), so Option
+(or Option+Shift) without Cmd or Ctrl is dropped unless the key is Esc, F1-F24
+or a non-printing key such as Tab or an arrow.
 
 * **macOS** needs the **Input Monitoring** permission (System Settings,
   Privacy & Security). Check it with

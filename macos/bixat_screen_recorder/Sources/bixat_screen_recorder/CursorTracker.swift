@@ -56,9 +56,23 @@ enum InputMath {
 
     /// Whether a key press may be recorded: only shortcuts, never typed
     /// text. True iff ctrl, alt or cmd is held, or the key is Esc or
-    /// F1–F24. Matches `keep_key` in rust/src/desktop/cursor_input.rs.
+    /// F1–F24. Matches `keep_key` in rust/src/desktop/cursor_input.rs, with
+    /// one macOS rule: Option is the AltGr equivalent (`@ € [ ] { } | \ ~`
+    /// on German/French/Nordic layouts), so a press whose only non-Shift
+    /// modifier is Option is dropped unless the key is Esc, F1–F24 or a
+    /// named non-printing key (Tab, arrows, Backspace...). With ⌘ or ⌃ held
+    /// it is a shortcut as usual.
     static func keepKey(_ key: String, mods: [String]) -> Bool {
+        let optionOnly = mods.contains("alt") && !mods.contains("ctrl") && !mods.contains("cmd")
+        if optionOnly {
+            return key.count > 1 && key != "Space" && key != "Enter"
+                || isEscOrFunctionKey(key)
+        }
         if mods.contains(where: { $0 == "ctrl" || $0 == "alt" || $0 == "cmd" }) { return true }
+        return isEscOrFunctionKey(key)
+    }
+
+    private static func isEscOrFunctionKey(_ key: String) -> Bool {
         if key == "Esc" { return true }
         guard key.hasPrefix("F"), let n = Int(key.dropFirst()),
             key.dropFirst().allSatisfy({ $0.isASCII && $0.isNumber })

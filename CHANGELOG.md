@@ -8,7 +8,9 @@
   arrows and Backspace alone never are. The filter runs in the OS hook,
   before anything is queued. Paused time is left out. macOS: listen-only
   `CGEventTap` (Input Monitoring); Windows: `WH_KEYBOARD_LL` (Ctrl+Alt
-  without Win is treated as AltGr and dropped); Linux X11: XInput2 raw key
+  without Win is treated as AltGr and dropped; on macOS, Option without
+  Cmd/Ctrl is likewise dropped, except Esc, F-keys and non-printing keys);
+  Linux X11: XInput2 raw key
   events; Wayland: ignored.
 * `BixatScreenRecorder.hasInputMonitoringPermission()` and
   `requestInputMonitoringPermission()` (macOS Input Monitoring; true on

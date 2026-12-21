@@ -140,6 +140,19 @@ class RunnerTests: XCTestCase {
     XCTAssertTrue(InputMath.keepKey("Tab", mods: ["alt"]))
   }
 
+  func testOptionOnlyTypedCharactersAreDropped() {
+    // Option is AltGr on German/French/Nordic layouts: ⌥L types @ etc.
+    XCTAssertFalse(InputMath.keepKey("L", mods: ["alt"]))
+    XCTAssertFalse(InputMath.keepKey("2", mods: ["alt", "shift"]))
+    XCTAssertFalse(InputMath.keepKey("7", mods: ["alt"]))
+    XCTAssertFalse(InputMath.keepKey("Space", mods: ["alt"]))
+    XCTAssertTrue(InputMath.keepKey("L", mods: ["alt", "cmd"]))
+    XCTAssertTrue(InputMath.keepKey("K", mods: ["ctrl", "alt"]))
+    XCTAssertTrue(InputMath.keepKey("F5", mods: ["alt"]))
+    XCTAssertTrue(InputMath.keepKey("Esc", mods: ["alt"]))
+    XCTAssertTrue(InputMath.keepKey("Left", mods: ["alt"]))
+  }
+
   func testEscAndFunctionKeysAloneAreKept() {
     for key in ["Esc", "F1", "F5", "F12", "F24"] {
       XCTAssertTrue(InputMath.keepKey(key, mods: []), key)
