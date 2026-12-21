@@ -21,6 +21,8 @@ struct MacRecordingOptions {
     var excludeThisApp = false
     /// Where to write the cursor track (see CursorTracker.swift).
     var cursorTrackPath: String?
+    /// Also write keyboard shortcuts into the cursor track (Input Monitoring).
+    var captureKeys = false
 
     /// Mic and system audio arrive as separate streams and get mixed after recording.
     var needsMix: Bool { microphone && systemAudio }
@@ -40,6 +42,7 @@ struct MacRecordingOptions {
         onlyThisApp = args["onlyThisApp"] as? Bool ?? false
         excludeThisApp = args["excludeThisApp"] as? Bool ?? false
         cursorTrackPath = args["cursorTrackPath"] as? String
+        captureKeys = args["captureKeys"] as? Bool ?? false
     }
 }
 
@@ -313,7 +316,9 @@ final class MacScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate,
                     return done(.failed(error.localizedDescription))
                 }
                 if let tracker = self.cursorTracker {
-                    tracker.start(ownClicks: options.onlyThisApp || !options.excludeThisApp)
+                    tracker.start(
+                        ownClicks: options.onlyThisApp || !options.excludeThisApp,
+                        captureKeys: options.captureKeys)
                 }
                 let mic = self.micSession
                 self.stream?.startCapture { error in

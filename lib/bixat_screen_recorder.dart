@@ -55,6 +55,17 @@ class BixatScreenRecorder {
   /// on every [start].
   static Future<bool> requestPermission() => _platform.requestPermission();
 
+  /// macOS: whether the app may listen to keyboard shortcuts (Input
+  /// Monitoring), needed for [RecordingOptions.captureKeys]. True on every
+  /// other platform.
+  static Future<bool> hasInputMonitoringPermission() =>
+      _platform.hasInputMonitoringPermission();
+
+  /// macOS: asks for Input Monitoring (system prompt the first time; the
+  /// grant may need an app restart). True on every other platform.
+  static Future<bool> requestInputMonitoringPermission() =>
+      _platform.requestInputMonitoringPermission();
+
   /// Displays that can be recorded. Only populated on macOS, Windows, Linux.
   static Future<List<RecorderDisplay>> getDisplays() => _platform.getDisplays();
 

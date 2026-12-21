@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import Cocoa
 
 // The cursor track (`RecordingOptions.cursorTrackPath`) on macOS. Same file
@@ -32,6 +33,118 @@ enum InputMath {
     static func clickLine(t: Double, x: Double, y: Double, button: Int) -> String {
         "{\"t\":\(num(t)),\"x\":\(num(x)),\"y\":\(num(y)),\"b\":\(button)}"
     }
+
+    /// `{"t":1.000000,"key":"K","mods":["shift","cmd"]}`; the key is JSON
+    /// escaped. Mods are written in the order given (ctrl, alt, shift, cmd).
+    static func keyLine(t: Double, key: String, mods: [String]) -> String {
+        var escaped = ""
+        for c in key.unicodeScalars {
+            switch c {
+            case "\"": escaped += "\\\""
+            case "\\": escaped += "\\\\"
+            default:
+                if c.value < 0x20 {
+                    escaped += String(format: "\\u%04x", c.value)
+                } else {
+                    escaped.unicodeScalars.append(c)
+                }
+            }
+        }
+        let list = mods.map { "\"\($0)\"" }.joined(separator: ",")
+        return "{\"t\":\(num(t)),\"key\":\"\(escaped)\",\"mods\":[\(list)]}"
+    }
+
+    /// Whether a key press may be recorded: only shortcuts, never typed
+    /// text. True iff ctrl, alt or cmd is held, or the key is Esc or
+    /// F1–F24. Matches `keep_key` in rust/src/desktop/cursor_input.rs, with
+    /// one macOS rule: Option is the AltGr equivalent (`@ € [ ] { } | \ ~`
+    /// on German/French/Nordic layouts), so a press whose only non-Shift
+    /// modifier is Option is dropped unless the key is Esc, F1–F24 or a
+    /// named non-printing key (Tab, arrows, Backspace...). With ⌘ or ⌃ held
+    /// it is a shortcut as usual.
+    static func keepKey(_ key: String, mods: [String]) -> Bool {
+        let optionOnly = mods.contains("alt") && !mods.contains("ctrl") && !mods.contains("cmd")
+        if optionOnly {
+            return key.count > 1 && key != "Space" && key != "Enter"
+                || isEscOrFunctionKey(key)
+        }
+        if mods.contains(where: { $0 == "ctrl" || $0 == "alt" || $0 == "cmd" }) { return true }
+        return isEscOrFunctionKey(key)
+    }
+
+    private static func isEscOrFunctionKey(_ key: String) -> Bool {
+        if key == "Esc" { return true }
+        guard key.hasPrefix("F"), let n = Int(key.dropFirst()),
+            key.dropFirst().allSatisfy({ $0.isASCII && $0.isNumber })
+        else { return false }
+        return (1...24).contains(n)
+    }
+
+    /// The modifiers held, in track order (ctrl, alt, shift, cmd).
+    static func mods(control: Bool, alt: Bool, shift: Bool, command: Bool) -> [String] {
+        [(control, "ctrl"), (alt, "alt"), (shift, "shift"), (command, "cmd")]
+            .filter { $0.0 }.map { $0.1 }
+    }
+
+    /// The track's name for a US-layout virtual key code (`kVK_ANSI_*`);
+    /// punctuation is the base (unshifted) character. Nil for modifiers
+    /// and unknown keys.
+    static func keyName(forKeyCode code: Int) -> String? {
+        keyNames[code]
+    }
+
+    /// The track's name for what a layout types for a key with no
+    /// modifiers: letters upper-case, other printable ASCII as is. Nil for
+    /// anything else (non-Latin layouts, dead keys, control characters).
+    static func name(forBaseCharacter s: String) -> String? {
+        guard s.unicodeScalars.count == 1, let c = s.unicodeScalars.first, c.isASCII,
+            c.value > 0x20, c.value < 0x7f
+        else { return nil }
+        return s.uppercased()
+    }
+
+    /// Key names that depend on the layout: letters, digits and punctuation.
+    /// Esc, Enter, arrows, F-keys and the like are the same on every layout.
+    private static func isLayoutKey(_ name: String) -> Bool { name.count == 1 }
+
+    /// The name of the key for a key code on the current keyboard layout
+    /// (its base, no-modifier character), so ⌘C on Dvorak reads C. Falls
+    /// back to the US table when the layout has no ASCII character for it.
+    /// Main thread (Text Input Sources).
+    static func layoutKeyName(forKeyCode code: Int) -> String? {
+        guard let us = keyNames[code] else { return nil }
+        guard isLayoutKey(us), let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+            let ptr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+        else { return us }
+        let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
+        var dead: UInt32 = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        var length = 0
+        let status = data.withUnsafeBytes { raw -> OSStatus in
+            guard let layout = raw.bindMemory(to: UCKeyboardLayout.self).baseAddress else {
+                return -1
+            }
+            return UCKeyTranslate(
+                layout, UInt16(code), UInt16(kUCKeyActionDown), 0, UInt32(LMGetKbdType()),
+                OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, chars.count, &length, &chars)
+        }
+        guard status == noErr, length > 0 else { return us }
+        return name(forBaseCharacter: String(utf16CodeUnits: chars, count: length)) ?? us
+    }
+
+    private static let keyNames: [Int: String] = [
+        0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X", 8: "C", 9: "V",
+        11: "B", 12: "Q", 13: "W", 14: "E", 15: "R", 16: "Y", 17: "T",
+        18: "1", 19: "2", 20: "3", 21: "4", 22: "6", 23: "5", 24: "=", 25: "9", 26: "7",
+        27: "-", 28: "8", 29: "0", 30: "]", 31: "O", 32: "U", 33: "[", 34: "I", 35: "P",
+        36: "Enter", 37: "L", 38: "J", 39: "'", 40: "K", 41: ";", 42: "\\", 43: ",", 44: "/",
+        45: "N", 46: "M", 47: ".", 48: "Tab", 49: "Space", 50: "`", 51: "Backspace",
+        53: "Esc", 76: "Enter", 117: "Delete",
+        123: "Left", 124: "Right", 125: "Down", 126: "Up",
+        122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8",
+        101: "F9", 109: "F10", 103: "F11", 111: "F12", 105: "F13", 107: "F14", 113: "F15",
+        106: "F16", 64: "F17", 79: "F18", 80: "F19", 90: "F20",
+    ]
 
     static func button(for type: NSEvent.EventType) -> Int {
         switch type {
@@ -92,10 +205,11 @@ final class CursorTrackFile {
     private enum Event {
         case sample(t: Double, x: Double, y: Double, kind: String)
         case click(t: Double, x: Double, y: Double, button: Int)
+        case key(t: Double, key: String, mods: [String])
 
         var hostTime: Double {
             switch self {
-            case .sample(let t, _, _, _), .click(let t, _, _, _): return t
+            case .sample(let t, _, _, _), .click(let t, _, _, _), .key(let t, _, _): return t
             }
         }
     }
@@ -140,6 +254,13 @@ final class CursorTrackFile {
         push(.click(t: hostTime, x: x, y: y, button: button))
     }
 
+    /// A key press. Only shortcuts are recorded (`InputMath.keepKey`);
+    /// anything else is dropped here, so no caller can write typed text.
+    func key(hostTime: Double, key: String, mods: [String]) {
+        guard InputMath.keepKey(key, mods: mods) else { return }
+        push(.key(t: hostTime, key: key, mods: mods))
+    }
+
     /// Puts every line written so far on disk.
     func flush() {
         guard !buffer.isEmpty else { return }
@@ -175,6 +296,8 @@ final class CursorTrackFile {
         case .click(_, let x, let y, let button):
             buffer += InputMath.clickLine(t: t, x: x, y: y, button: button) + "\n"
             clicks += 1
+        case .key(_, let key, let mods):
+            buffer += InputMath.keyLine(t: t, key: key, mods: mods) + "\n"
         }
     }
 }
@@ -188,6 +311,8 @@ final class CursorTracker {
     private let bounds: CGRect
     private let primaryHeight: CGFloat
     private var monitors: [Any] = []
+    private var keyTap: CFMachPort?
+    private var keySource: CFRunLoopSource?
     private var sampleTimer: DispatchSourceTimer?
     private var flushTimer: DispatchSourceTimer?
     private(set) var isTracking = false
@@ -211,9 +336,11 @@ final class CursorTracker {
 
     /// `ownClicks`: also log clicks in this app's windows (they are recorded
     /// unless `excludeThisApp`).
-    func start(ownClicks: Bool) {
+    /// `captureKeys`: also log keyboard shortcuts (needs Input Monitoring).
+    func start(ownClicks: Bool, captureKeys: Bool = false) {
         guard !isTracking else { return }
         isTracking = true
+        if captureKeys { startKeyTap() }
         let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] e in
             self?.handle(e)
@@ -258,6 +385,7 @@ final class CursorTracker {
             isTracking = false
             monitors.forEach(NSEvent.removeMonitor)
             monitors = []
+            stopKeyTap()
             sampleTimer?.cancel()
             sampleTimer = nil
             flushTimer?.cancel()
@@ -267,6 +395,67 @@ final class CursorTracker {
             file.close()
             return (file.samples, file.clicks)
         }
+    }
+
+    /// A listen-only tap for key-down events. Without Input Monitoring the
+    /// tap cannot be created: the track then has no keys, the recording is
+    /// not affected. Ask with `requestInputMonitoringAccess()` first.
+    private func startKeyTap() {
+        guard CGPreflightListenEventAccess() else {
+            NSLog("bixat_screen_recorder: no Input Monitoring permission; shortcuts are not tracked")
+            return
+        }
+        let callback: CGEventTapCallBack = { _, type, event, refcon in
+            guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
+            let tracker = Unmanaged<CursorTracker>.fromOpaque(refcon).takeUnretainedValue()
+            tracker.handleKey(type: type, event: event)
+            return Unmanaged.passUnretained(event)
+        }
+        guard
+            let tap = CGEvent.tapCreate(
+                tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
+                eventsOfInterest: CGEventMask(1 << CGEventType.keyDown.rawValue),
+                callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque())
+        else {
+            NSLog("bixat_screen_recorder: cannot create the key tap; shortcuts are not tracked")
+            return
+        }
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        keyTap = tap
+        keySource = source
+    }
+
+    private func stopKeyTap() {
+        if let tap = keyTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
+        if let source = keySource { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        keyTap = nil
+        keySource = nil
+    }
+
+    /// Runs in the tap callback on the main run loop. The privacy filter
+    /// runs here, before anything is queued: typed characters go no further.
+    fileprivate func handleKey(type: CGEventType, event: CGEvent) {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap = keyTap { CGEvent.tapEnable(tap: tap, enable: true) }
+            return
+        }
+        guard type == .keyDown,
+            event.getIntegerValueField(.keyboardEventAutorepeat) == 0,
+            let key = InputMath.layoutKeyName(
+                forKeyCode: Int(event.getIntegerValueField(.keyboardEventKeycode)))
+        else { return }
+        let f = event.flags
+        let mods = InputMath.mods(
+            control: f.contains(.maskControl), alt: f.contains(.maskAlternate),
+            shift: f.contains(.maskShift), command: f.contains(.maskCommand))
+        guard InputMath.keepKey(key, mods: mods) else { return }
+        let now = CACurrentMediaTime()
+        queue.async { self.file.key(hostTime: now, key: key, mods: mods) }
     }
 
     private func handle(_ e: NSEvent) {

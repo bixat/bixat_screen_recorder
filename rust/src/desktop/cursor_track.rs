@@ -7,6 +7,7 @@
 //! ```text
 //! {"t":0.008333,"x":0.500000,"y":0.250000,"k":"iBeam"}   cursor sample
 //! {"t":1.000000,"x":0.100000,"y":0.900000,"b":0}          click (0 left, 1 right, 2 middle)
+//! {"t":1.000000,"key":"K","mods":["shift","cmd"]}          shortcut (see `keep_key`)
 //! ```
 //!
 //! `t`, `x` and `y` always have 6 decimals. The macOS tracker
@@ -23,6 +24,7 @@ use std::io::{BufWriter, Write};
 use std::sync::Arc;
 
 use super::common::pause::PauseClock;
+use super::cursor_input::keep_key;
 
 /// The cursor shapes the app knows (its `CursorKind` names).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -80,7 +82,48 @@ pub(crate) fn click_line(t: f64, x: f64, y: f64, button: u8) -> String {
     )
 }
 
-#[derive(Debug, Clone, Copy)]
+/// A modifier held with a key. Ordered as written to the track: ctrl, alt,
+/// shift, cmd (⌘ on macOS, Super/Win elsewhere).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mod {
+    Ctrl,
+    Alt,
+    Shift,
+    Cmd,
+}
+
+impl Mod {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Mod::Ctrl => "ctrl",
+            Mod::Alt => "alt",
+            Mod::Shift => "shift",
+            Mod::Cmd => "cmd",
+        }
+    }
+}
+
+/// `{"t":1.000000,"key":"K","mods":["shift","cmd"]}`. The key is JSON
+/// escaped (punctuation keys include `"` and `\`).
+pub(crate) fn key_line(t: f64, key: &str, mods: &[Mod]) -> String {
+    let mut escaped = String::with_capacity(key.len());
+    for c in key.chars() {
+        match c {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            c if (c as u32) < 0x20 => escaped.push_str(&format!("\\u{:04x}", c as u32)),
+            c => escaped.push(c),
+        }
+    }
+    let mods: Vec<String> = mods.iter().map(|m| format!("\"{}\"", m.name())).collect();
+    format!(
+        "{{\"t\":{},\"key\":\"{escaped}\",\"mods\":[{}]}}",
+        num(t),
+        mods.join(",")
+    )
+}
+
+#[derive(Debug, Clone)]
 enum Event {
     Sample {
         t: f64,
@@ -94,12 +137,17 @@ enum Event {
         y: f64,
         button: u8,
     },
+    Key {
+        t: f64,
+        key: String,
+        mods: Vec<Mod>,
+    },
 }
 
 impl Event {
     fn host_time(&self) -> f64 {
         match *self {
-            Event::Sample { t, .. } | Event::Click { t, .. } => t,
+            Event::Sample { t, .. } | Event::Click { t, .. } | Event::Key { t, .. } => t,
         }
     }
 }
@@ -174,6 +222,20 @@ impl CursorTrackWriter {
         });
     }
 
+    /// A key press. Only shortcuts are recorded ([`keep_key`]); anything
+    /// else is dropped here, so no caller can write a typed character.
+    #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+    pub(crate) fn key(&mut self, host_t: f64, key: &str, mods: &[Mod]) {
+        if !keep_key(key, mods) {
+            return;
+        }
+        self.push(Event::Key {
+            t: host_t,
+            key: key.to_string(),
+            mods: mods.to_vec(),
+        });
+    }
+
     /// Puts every line written so far on disk.
     pub(crate) fn flush(&mut self) {
         let _ = self.out.flush();
@@ -205,9 +267,10 @@ impl CursorTrackWriter {
         if t < 0.0 {
             return;
         }
-        let line = match event {
-            Event::Sample { x, y, kind, .. } => sample_line(t, x, y, kind),
-            Event::Click { x, y, button, .. } => click_line(t, x, y, button),
+        let line = match &event {
+            Event::Key { key, mods, .. } => key_line(t, key, mods),
+            Event::Sample { x, y, kind, .. } => sample_line(t, *x, *y, *kind),
+            Event::Click { x, y, button, .. } => click_line(t, *x, *y, *button),
         };
         let _ = writeln!(self.out, "{line}");
     }
@@ -355,6 +418,58 @@ mod tests {
     }
 
     #[test]
+    fn key_line_format() {
+        assert_eq!(
+            key_line(1.0, "K", &[Mod::Shift, Mod::Cmd]),
+            r#"{"t":1.000000,"key":"K","mods":["shift","cmd"]}"#
+        );
+        assert_eq!(
+            key_line(0.5, "Esc", &[]),
+            r#"{"t":0.500000,"key":"Esc","mods":[]}"#
+        );
+        assert_eq!(
+            key_line(2.0, "F5", &[Mod::Ctrl, Mod::Alt, Mod::Shift, Mod::Cmd]),
+            r#"{"t":2.000000,"key":"F5","mods":["ctrl","alt","shift","cmd"]}"#
+        );
+        // Punctuation is escaped as JSON.
+        assert_eq!(
+            key_line(1.0, "\"", &[Mod::Cmd]),
+            r#"{"t":1.000000,"key":"\"","mods":["cmd"]}"#
+        );
+        assert_eq!(
+            key_line(1.0, "\\", &[Mod::Cmd]),
+            r#"{"t":1.000000,"key":"\\","mods":["cmd"]}"#
+        );
+    }
+
+    #[test]
+    fn writer_keeps_only_shortcuts_and_excludes_paused_time() {
+        let path = temp_path("keys");
+        let pauses = Arc::new(PauseClock::new());
+        let mut w = CursorTrackWriter::create(&path)
+            .unwrap()
+            .with_pauses(pauses.clone());
+        w.set_first_frame(100.0);
+        w.key(101.0, "K", &[Mod::Cmd]);
+        // Paused 101.8–102.5: a shortcut inside is dropped, later ones move
+        // back by 0.7 s.
+        pauses.pause(101.8);
+        w.key(102.0, "J", &[Mod::Cmd]);
+        pauses.resume(102.5);
+        // Privacy: never written, even if a caller forgot to filter.
+        w.key(101.5, "H", &[]);
+        w.key(101.6, "A", &[Mod::Shift]);
+        w.key(101.7, "Enter", &[]);
+        w.key(103.0, "Esc", &[]);
+        w.flush();
+        assert_eq!(
+            read(&path),
+            "{\"t\":1.000000,\"key\":\"K\",\"mods\":[\"cmd\"]}\n\
+             {\"t\":2.300000,\"key\":\"Esc\",\"mods\":[]}\n"
+        );
+    }
+
+    #[test]
     fn lines_match_the_app_format() {
         assert_eq!(
             sample_line(0.008333, 0.5, 0.25, CursorKind::IBeam),
@@ -393,6 +508,14 @@ mod tests {
                     sample_line(n(1), n(2), n(3), kind)
                 }
                 "c" => click_line(n(1), n(2), n(3), f[4].parse().unwrap()),
+                // Key: f[2] is the key, f[3] the mods ("-" for none).
+                "k" => {
+                    let mods: Vec<Mod> = f[3]
+                        .split(',')
+                        .filter_map(|m| ALL_MODS.iter().copied().find(|x| x.name() == m))
+                        .collect();
+                    key_line(n(1), f[2], &mods)
+                }
                 other => panic!("unknown row type {other}"),
             };
             assert_eq!(line, f[5], "{row}");
@@ -400,6 +523,8 @@ mod tests {
         }
         assert!(cases >= 8, "the golden file has {cases} cases");
     }
+
+    const ALL_MODS: [Mod; 4] = [Mod::Ctrl, Mod::Alt, Mod::Shift, Mod::Cmd];
 
     const ALL_KINDS: [CursorKind; 7] = [
         CursorKind::Arrow,

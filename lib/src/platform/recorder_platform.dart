@@ -8,6 +8,11 @@ abstract class RecorderPlatform {
   Future<bool> isSupported();
   Future<bool> hasPermission();
   Future<bool> requestPermission();
+
+  /// macOS: Input Monitoring, needed to capture keyboard shortcuts. True
+  /// everywhere else.
+  Future<bool> hasInputMonitoringPermission() async => true;
+  Future<bool> requestInputMonitoringPermission() async => true;
   Future<List<RecorderDisplay>> getDisplays();
   Future<Set<AudioSource>> supportedAudioSources();
 

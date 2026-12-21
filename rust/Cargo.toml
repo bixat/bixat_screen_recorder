@@ -46,6 +46,8 @@ windows = { version = "0.61", features = [
   "Win32_UI_WindowsAndMessaging",
   # Cursor track: per-monitor DPI positions
   "Win32_UI_HiDpi",
+  # Keyboard shortcuts: modifier state in the keyboard hook
+  "Win32_UI_Input_KeyboardAndMouse",
 ] }
 
 # GStreamer 1.20+ (Ubuntu 22.04) and its plugins come from the distro.

@@ -1,3 +1,21 @@
+## 0.6.0
+
+* **Keyboard shortcut capture** (desktop): `RecordingOptions.captureKeys`
+  (default false, needs `cursorTrackPath`) writes
+  `{"t":1.0,"key":"K","mods":["cmd","shift"]}` lines into the cursor track.
+  **Privacy:** only presses with Ctrl/Alt/Cmd(Win/Super) held, plus Esc and
+  F1-F24, are written; typed characters, Shift-only presses and Enter, Tab,
+  arrows and Backspace alone never are. The filter runs in the OS hook,
+  before anything is queued. Paused time is left out. macOS: listen-only
+  `CGEventTap` (Input Monitoring); Windows: `WH_KEYBOARD_LL` (Ctrl+Alt
+  without Win is treated as AltGr and dropped; on macOS, Option without
+  Cmd/Ctrl is likewise dropped, except Esc, F-keys and non-printing keys);
+  Linux X11: XInput2 raw key
+  events; Wayland: ignored.
+* `BixatScreenRecorder.hasInputMonitoringPermission()` and
+  `requestInputMonitoringPermission()` (macOS Input Monitoring; true on
+  other platforms).
+
 ## 0.5.0
 
 * **Pause and resume**: `BixatScreenRecorder.pause()`, `resume()` and

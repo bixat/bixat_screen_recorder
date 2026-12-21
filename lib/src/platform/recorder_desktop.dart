@@ -149,6 +149,7 @@ class DesktopRecorder extends RecorderPlatform {
           audio: _toMode(options.audio),
           excludeThisApp: options.excludeThisApp,
           cursorTrackPath: options.cursorTrackPath,
+          captureKeys: options.captureKeys,
         )));
   }
 

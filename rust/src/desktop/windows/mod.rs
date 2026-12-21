@@ -209,6 +209,7 @@ fn setup(
                 path,
                 monitor.handle,
                 config.exclude_this_app,
+                config.capture_keys,
                 pauses.clone(),
             )
         })

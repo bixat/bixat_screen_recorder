@@ -46,6 +46,14 @@ pub struct RecordingConfig {
     /// pointer samples at 120 Hz and clicks on Windows and X11, the cursor
     /// metadata on Wayland. `None` tracks nothing.
     pub cursor_track_path: Option<String>,
+    /// Also write keyboard shortcuts into the cursor track (needs
+    /// `cursor_track_path`): `{"t":…,"key":"K","mods":["cmd","shift"]}`. Only
+    /// presses with Ctrl, Alt or Win/Super held, and Esc and F1–F24, are
+    /// written; typed characters, Shift-only presses and Enter, Tab, arrows
+    /// and Backspace alone never are (the filter runs in the OS hook, before
+    /// anything is queued). Ignored on Wayland, which has no global key
+    /// events.
+    pub capture_keys: bool,
 }
 
 #[derive(Debug, Clone)]

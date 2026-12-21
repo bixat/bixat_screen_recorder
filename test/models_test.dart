@@ -109,6 +109,12 @@ void main() {
     expect(none['cursorTrackPath'], isNull);
   });
 
+  test('toMap sends captureKeys, off by default', () {
+    expect(const RecordingOptions().toMap()['captureKeys'], isFalse);
+    expect(const RecordingOptions(captureKeys: true).toMap()['captureKeys'],
+        isTrue);
+  });
+
   test('native platforms ignore the web options', () async {
     final chunks = <Uint8List>[];
     calls.clear();

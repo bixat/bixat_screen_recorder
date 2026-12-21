@@ -44,6 +44,7 @@ class RecordingOptions {
     this.webDisplayAudio = true,
     this.onWebEnded,
     this.cursorTrackPath,
+    this.captureKeys = false,
   });
 
   /// Target frame rate. Desktop only emits frames when the screen changes.
@@ -145,6 +146,25 @@ class RecordingOptions {
   /// ([RecordedVideo.cursorEmbedded]), the file has no samples.
   final String? cursorTrackPath;
 
+  /// **Desktop only** (needs [cursorTrackPath]): also write keyboard
+  /// shortcuts into the cursor track:
+  /// `{"t":1.000000,"key":"K","mods":["cmd","shift"]}`. Mods are ordered
+  /// `ctrl, alt, shift, cmd` (cmd is Command on macOS, Win/Super elsewhere).
+  /// Keys are `A`–`Z`, `0`–`9`, `Esc`, `Enter`, `Tab`, `Space`, `Backspace`,
+  /// `Delete`, `Up`, `Down`, `Left`, `Right`, `F1`–`F24`, or the base
+  /// character of a punctuation key.
+  ///
+  /// **Privacy:** only a press with Ctrl, Alt or Cmd/Win held, or Esc or
+  /// F1–F24, is written. Typed characters, Shift-only characters and Enter,
+  /// Tab, arrows and Backspace alone are dropped in the OS hook, before
+  /// anything is queued, so a password is never recorded. Time paused is
+  /// left out like the rest of the track.
+  ///
+  /// macOS needs the Input Monitoring permission
+  /// ([BixatScreenRecorder.requestInputMonitoringPermission]); without it
+  /// no keys are written. Ignored on Wayland.
+  final bool captureKeys;
+
   Map<String, Object?> toMap() => {
         'fps': fps,
         'maxResolution': maxResolution,
@@ -156,6 +176,7 @@ class RecordingOptions {
         'onlyThisApp': onlyThisApp,
         'excludeThisApp': excludeThisApp,
         'cursorTrackPath': cursorTrackPath,
+        'captureKeys': captureKeys,
       };
 }
 
