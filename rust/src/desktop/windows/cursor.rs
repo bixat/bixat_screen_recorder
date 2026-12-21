@@ -282,9 +282,10 @@ thread_local! {
     static HOOK_QUEUE: RefCell<Option<SyncSender<RawClick>>> = const { RefCell::new(None) };
     /// Where the keyboard hook queues shortcuts.
     static KEY_QUEUE_TX: RefCell<Option<SyncSender<RawKey>>> = const { RefCell::new(None) };
-    /// The key whose press the hook has seen without its release: held-key
-    /// auto-repeat is not a new press.
-    static HELD_KEY: Cell<u32> = const { Cell::new(0) };
+    /// The virtual keys whose press the hook has seen without their release
+    /// (a 256-bit set): auto-repeat, also with several keys down, is not a
+    /// new press.
+    static HELD_KEYS: Cell<[u64; 4]> = const { Cell::new([0; 4]) };
 }
 
 fn held(vk: u16) -> bool {
@@ -349,28 +350,45 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// Marks `vk` held or released in [`HELD_KEYS`]; returns whether it was
+/// already held before.
+fn set_held(vk: u32, down: bool) -> bool {
+    let (word, bit) = ((vk as usize / 64) % 4, 1u64 << (vk % 64));
+    HELD_KEYS.with(|keys| {
+        let mut words = keys.get();
+        let was = words[word] & bit != 0;
+        if down {
+            words[word] |= bit;
+        } else {
+            words[word] &= !bit;
+        }
+        keys.set(words);
+        was
+    })
+}
+
 unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: for WH_KEYBOARD_LL with HC_ACTION, lparam points to a
         // KBDLLHOOKSTRUCT valid for this call.
         let vk = unsafe { (*(lparam.0 as *const KBDLLHOOKSTRUCT)).vkCode };
         match wparam.0 as u32 {
-            WM_KEYUP | WM_SYSKEYUP => HELD_KEY.with(|h| {
-                if h.get() == vk {
-                    h.set(0);
-                }
-            }),
-            WM_KEYDOWN | WM_SYSKEYDOWN if HELD_KEY.with(|h| h.replace(vk)) != vk => {
+            WM_KEYUP | WM_SYSKEYUP => {
+                set_held(vk, false);
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN if !set_held(vk, true) => {
                 // The privacy filter, before anything is queued: a key that
-                // is not a shortcut goes no further than this block.
+                // is not a shortcut goes no further than this block. Keys
+                // without a name (modifiers, unknown) end here first, before
+                // any key-state query or allocation.
                 let host_t = host_time_now();
-                let mods = mods_from(
-                    held(VK_CONTROL.0),
-                    held(VK_MENU.0),
-                    held(VK_SHIFT.0),
-                    held(VK_LWIN.0) || held(VK_RWIN.0),
-                );
                 if let Some(key) = windows_key_name(vk) {
+                    let mods = mods_from(
+                        held(VK_CONTROL.0),
+                        held(VK_MENU.0),
+                        held(VK_SHIFT.0),
+                        held(VK_LWIN.0) || held(VK_RWIN.0),
+                    );
                     if keep_key(&key, &mods) && !is_altgr_like(&mods) {
                         KEY_QUEUE_TX.with(|queue| {
                             if let Some(queue) = queue.borrow().as_ref() {

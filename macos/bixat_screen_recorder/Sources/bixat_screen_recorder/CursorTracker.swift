@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import Cocoa
 
 // The cursor track (`RecordingOptions.cursorTrackPath`) on macOS. Same file
@@ -76,6 +77,45 @@ enum InputMath {
     /// and unknown keys.
     static func keyName(forKeyCode code: Int) -> String? {
         keyNames[code]
+    }
+
+    /// The track's name for what a layout types for a key with no
+    /// modifiers: letters upper-case, other printable ASCII as is. Nil for
+    /// anything else (non-Latin layouts, dead keys, control characters).
+    static func name(forBaseCharacter s: String) -> String? {
+        guard s.unicodeScalars.count == 1, let c = s.unicodeScalars.first, c.isASCII,
+            c.value > 0x20, c.value < 0x7f
+        else { return nil }
+        return s.uppercased()
+    }
+
+    /// Key names that depend on the layout: letters, digits and punctuation.
+    /// Esc, Enter, arrows, F-keys and the like are the same on every layout.
+    private static func isLayoutKey(_ name: String) -> Bool { name.count == 1 }
+
+    /// The name of the key for a key code on the current keyboard layout
+    /// (its base, no-modifier character), so ⌘C on Dvorak reads C. Falls
+    /// back to the US table when the layout has no ASCII character for it.
+    /// Main thread (Text Input Sources).
+    static func layoutKeyName(forKeyCode code: Int) -> String? {
+        guard let us = keyNames[code] else { return nil }
+        guard isLayoutKey(us), let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+            let ptr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+        else { return us }
+        let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
+        var dead: UInt32 = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        var length = 0
+        let status = data.withUnsafeBytes { raw -> OSStatus in
+            guard let layout = raw.bindMemory(to: UCKeyboardLayout.self).baseAddress else {
+                return -1
+            }
+            return UCKeyTranslate(
+                layout, UInt16(code), UInt16(kUCKeyActionDown), 0, UInt32(LMGetKbdType()),
+                OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, chars.count, &length, &chars)
+        }
+        guard status == noErr, length > 0 else { return us }
+        return name(forBaseCharacter: String(utf16CodeUnits: chars, count: length)) ?? us
     }
 
     private static let keyNames: [Int: String] = [
@@ -374,7 +414,10 @@ final class CursorTracker {
     }
 
     private func stopKeyTap() {
-        if let tap = keyTap { CGEvent.tapEnable(tap: tap, enable: false) }
+        if let tap = keyTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
         if let source = keySource { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         keyTap = nil
         keySource = nil
@@ -389,7 +432,7 @@ final class CursorTracker {
         }
         guard type == .keyDown,
             event.getIntegerValueField(.keyboardEventAutorepeat) == 0,
-            let key = InputMath.keyName(
+            let key = InputMath.layoutKeyName(
                 forKeyCode: Int(event.getIntegerValueField(.keyboardEventKeycode)))
         else { return }
         let f = event.flags

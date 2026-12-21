@@ -98,6 +98,69 @@ pub(crate) fn x11_key_name(keysym: u32) -> Option<String> {
     Some(name.to_string())
 }
 
+/// A modifier key as the X11 keysym says (left or right variant).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn x11_modifier(keysym: u32) -> Option<Mod> {
+    match keysym {
+        0xffe3 | 0xffe4 => Some(Mod::Ctrl),  // Control_L/R
+        0xffe7..=0xffea => Some(Mod::Alt),   // Alt_L/R, Meta_L/R
+        0xffe1 | 0xffe2 => Some(Mod::Shift), // Shift_L/R
+        0xffeb | 0xffec => Some(Mod::Cmd),   // Super_L/R
+        _ => None,
+    }
+}
+
+/// The modifiers the X11 tracker sees held, from raw key press/release
+/// events (not from the server's state at processing time, which can be
+/// later than the press: a letter typed just before Ctrl must not look like
+/// Ctrl+letter). Left and right variants are counted per key.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug, Default)]
+pub(crate) struct X11Modifiers {
+    /// Held modifier keycodes with their modifier.
+    held: Vec<(u32, Mod)>,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl X11Modifiers {
+    /// A raw press (`down`) or release of `keycode`, whose unshifted keysym
+    /// is `keysym`. Non-modifier keys change nothing.
+    pub(crate) fn update(&mut self, keycode: u32, keysym: u32, down: bool) {
+        self.held.retain(|(k, _)| *k != keycode);
+        if down {
+            if let Some(m) = x11_modifier(keysym) {
+                self.held.push((keycode, m));
+            }
+        }
+    }
+
+    /// Forgets everything (the keyboard mapping changed, focus was lost).
+    pub(crate) fn clear(&mut self) {
+        self.held.clear();
+    }
+
+    pub(crate) fn mods(&self) -> Vec<Mod> {
+        let has = |m| self.held.iter().any(|(_, h)| *h == m);
+        mods_from(
+            has(Mod::Ctrl),
+            has(Mod::Alt),
+            has(Mod::Shift),
+            has(Mod::Cmd),
+        )
+    }
+}
+
+/// The keysym of `keycode` in a core keyboard mapping (`min` is the first
+/// keycode, `per` the keysyms per keycode): the first, unshifted, entry.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn keysym_for(keycode: u32, min: u8, per: usize, keysyms: &[u32]) -> Option<u32> {
+    let index = usize::try_from(keycode)
+        .ok()?
+        .checked_sub(usize::from(min))?
+        .checked_mul(per)?;
+    keysyms.get(index).copied()
+}
+
 /// A monitor in the pointer's coordinate space (Windows: physical pixels of
 /// the virtual screen; X11: root-window pixels).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -488,5 +551,43 @@ mod tests {
         );
         assert_eq!(mods_from(false, false, true, true), [Mod::Shift, Mod::Cmd]);
         assert!(mods_from(false, false, false, false).is_empty());
+    }
+
+    #[test]
+    fn x11_modifiers_follow_raw_presses_and_releases() {
+        let mut m = X11Modifiers::default();
+        assert!(m.mods().is_empty());
+        // Ctrl_L (keycode 37) down: a letter pressed before it saw no mods.
+        m.update(37, 0xffe3, true);
+        assert_eq!(m.mods(), [Mod::Ctrl]);
+        m.update(50, 0xffe1, true); // Shift_L
+        m.update(133, 0xffeb, true); // Super_L
+        assert_eq!(m.mods(), [Mod::Ctrl, Mod::Shift, Mod::Cmd]);
+        // A letter press changes nothing.
+        m.update(40, 0x64, true);
+        assert_eq!(m.mods(), [Mod::Ctrl, Mod::Shift, Mod::Cmd]);
+        m.update(37, 0xffe3, false);
+        assert_eq!(m.mods(), [Mod::Shift, Mod::Cmd]);
+        // Both Alts: still held until both are released.
+        m.update(64, 0xffe9, true);
+        m.update(108, 0xffea, true);
+        m.update(64, 0xffe9, false);
+        assert_eq!(m.mods(), [Mod::Alt, Mod::Shift, Mod::Cmd]);
+        m.update(108, 0xffea, false);
+        assert_eq!(m.mods(), [Mod::Shift, Mod::Cmd]);
+        m.clear();
+        assert!(m.mods().is_empty());
+    }
+
+    #[test]
+    fn keysym_lookup_indexes_by_keycode() {
+        // Keycodes 8.. with 2 keysyms each.
+        let syms = [0x61, 0x41, 0x62, 0x42, 0x63, 0x43];
+        assert_eq!(keysym_for(8, 8, 2, &syms), Some(0x61));
+        assert_eq!(keysym_for(9, 8, 2, &syms), Some(0x62));
+        assert_eq!(keysym_for(10, 8, 2, &syms), Some(0x63));
+        assert_eq!(keysym_for(11, 8, 2, &syms), None);
+        assert_eq!(keysym_for(7, 8, 2, &syms), None);
+        assert_eq!(keysym_for(8, 8, 0, &syms), Some(0x61));
     }
 }

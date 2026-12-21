@@ -21,7 +21,7 @@
 use super::host_time_now;
 use crate::desktop::common::pause::PauseClock;
 use crate::desktop::cursor_input::{
-    keep_key, mods_from, normalize, x11_button, x11_key_name, x11_kind, MonitorRect,
+    keep_key, keysym_for, normalize, x11_button, x11_key_name, x11_kind, MonitorRect, X11Modifiers,
 };
 use crate::desktop::cursor_track::{CursorKind, CursorTrackWriter};
 use std::collections::HashMap;
@@ -123,6 +123,8 @@ struct Input {
     /// The core keyboard mapping: first keycode, keysyms per keycode and
     /// the keysyms.
     keymap: (u8, usize, Vec<u32>),
+    /// Modifiers held, from raw key events.
+    modifiers: X11Modifiers,
 }
 
 impl Input {
@@ -135,6 +137,7 @@ impl Input {
             atom_kinds: HashMap::new(),
             keys: capture_keys,
             keymap: (0, 0, Vec::new()),
+            modifiers: X11Modifiers::default(),
         };
         // Without XInput2 the track has no clicks; without XFixes every
         // sample is an arrow. Neither stops the recording.
@@ -178,7 +181,9 @@ impl Input {
                 &[xinput::EventMask {
                     deviceid: xinput::Device::ALL_MASTER.into(),
                     mask: vec![if self.keys {
-                        xinput::XIEventMask::RAW_BUTTON_PRESS | xinput::XIEventMask::RAW_KEY_PRESS
+                        xinput::XIEventMask::RAW_BUTTON_PRESS
+                            | xinput::XIEventMask::RAW_KEY_PRESS
+                            | xinput::XIEventMask::RAW_KEY_RELEASE
                     } else {
                         xinput::XIEventMask::RAW_BUTTON_PRESS
                     }],
@@ -199,14 +204,10 @@ impl Input {
         Ok(())
     }
 
-    /// The track's name for `keycode`'s unshifted key.
-    fn key_name(&self, keycode: u32) -> Option<String> {
+    /// The unshifted keysym of `keycode`.
+    fn keysym(&self, keycode: u32) -> Option<u32> {
         let (min, per, syms) = &self.keymap;
-        let index = usize::try_from(keycode)
-            .ok()?
-            .checked_sub(usize::from(*min))?
-            * per;
-        x11_key_name(*syms.get(index)?)
+        keysym_for(keycode, *min, *per, syms)
     }
 
     fn select_cursor_changes(&mut self) -> anyhow::Result<()> {
@@ -252,28 +253,20 @@ impl Input {
         ))
     }
 
-    /// Writes the press of `keycode` if it is a shortcut. The filter runs
-    /// before the writer sees the key.
-    fn shortcut(&self, writer: &SharedWriter, now: f64, keycode: u32) {
-        let Some(key) = self.key_name(keycode) else {
+    /// A raw key press: updates the held modifiers, then writes the press
+    /// if it is a shortcut. The filter runs before the writer sees the key.
+    /// Modifiers come from the raw events seen so far, never from the
+    /// server's state at processing time (a letter typed just before Ctrl
+    /// must not become a shortcut).
+    fn key_press(&mut self, writer: &SharedWriter, now: f64, keycode: u32) {
+        let Some(sym) = self.keysym(keycode) else {
             return;
         };
-        let Some(mask) = self
-            .conn
-            .query_pointer(self.root)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .map(|r| u16::from(r.mask))
-        else {
+        self.modifiers.update(keycode, sym, true);
+        let Some(key) = x11_key_name(sym) else {
             return;
         };
-        // Shift, Control, Mod1 (Alt), Mod4 (Super).
-        let mods = mods_from(
-            mask & 0x04 != 0,
-            mask & 0x08 != 0,
-            mask & 0x01 != 0,
-            mask & 0x40 != 0,
-        );
+        let mods = self.modifiers.mods();
         if keep_key(&key, &mods) {
             if let Ok(mut w) = writer.lock() {
                 w.key(now, &key, &mods);
@@ -311,11 +304,15 @@ impl Input {
                         let repeat =
                             u32::from(e.flags) & u32::from(xinput::KeyEventFlags::KEY_REPEAT) != 0;
                         if !repeat {
-                            self.shortcut(writer, now, e.detail);
+                            self.key_press(writer, now, e.detail);
                         }
+                    }
+                    Event::XinputRawKeyRelease(e) if self.keys => {
+                        self.modifiers.update(e.detail, 0, false);
                     }
                     Event::MappingNotify(_) if self.keys => {
                         let _ = self.load_keymap();
+                        self.modifiers.clear();
                     }
                     Event::XfixesCursorNotify(e) => self.kind = self.kind_of(e.name),
                     _ => {}

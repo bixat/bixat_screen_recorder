@@ -164,6 +164,21 @@ class RunnerTests: XCTestCase {
       ["ctrl", "alt", "shift", "cmd"])
   }
 
+  func testLayoutCharactersMapToNames() {
+    XCTAssertEqual(InputMath.name(forBaseCharacter: "c"), "C")
+    XCTAssertEqual(InputMath.name(forBaseCharacter: ","), ",")
+    XCTAssertEqual(InputMath.name(forBaseCharacter: "5"), "5")
+    XCTAssertNil(InputMath.name(forBaseCharacter: "ج"))  // non-Latin layout
+    XCTAssertNil(InputMath.name(forBaseCharacter: " "))
+    XCTAssertNil(InputMath.name(forBaseCharacter: "\u{1b}"))
+    XCTAssertNil(InputMath.name(forBaseCharacter: "ab"))
+    // Whatever layout is active, a letter key gives a one-character name.
+    XCTAssertEqual(InputMath.layoutKeyName(forKeyCode: 53), "Esc")
+    XCTAssertEqual(InputMath.layoutKeyName(forKeyCode: 96), "F5")
+    XCTAssertEqual(InputMath.layoutKeyName(forKeyCode: 8 + 100), nil)
+    XCTAssertEqual(InputMath.layoutKeyName(forKeyCode: 8)?.count, 1)
+  }
+
   func testButtonMapping() {
     XCTAssertEqual(InputMath.button(for: .leftMouseDown), 0)
     XCTAssertEqual(InputMath.button(for: .rightMouseDown), 1)

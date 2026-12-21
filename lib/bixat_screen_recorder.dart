@@ -88,8 +88,7 @@ class BixatScreenRecorder {
   /// On web, call this directly from a click/tap handler without awaiting
   /// anything first: Safari only opens the screen picker during a user
   /// gesture.
-  static Future<void> start(
-      [RecordingOptions options = const RecordingOptions()]) async {
+  static Future<void> start([RecordingOptions options = const RecordingOptions()]) async {
     if (_recording) {
       throw ScreenRecorderException(
           'already_recording', 'A recording is already in progress');

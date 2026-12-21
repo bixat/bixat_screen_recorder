@@ -29,7 +29,6 @@ abstract class RecorderPlatform {
   /// Web only: MIME type of the current (or last) recording, set when
   /// `start()` completes, before the first chunk.
   String? get webMimeType => null;
-
   /// Desktop (Windows/Linux): reason strings for captures the OS ended on
   /// its own. Never emits on other platforms.
   Stream<String> get onCaptureEnded => const Stream.empty();

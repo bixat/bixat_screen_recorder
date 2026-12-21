@@ -169,6 +169,11 @@ Win is treated as AltGr and dropped.
   are written (the recording is not affected). The grant may need an app
   restart. Both return true on other platforms.
 * **Windows**: a `WH_KEYBOARD_LL` hook. **Linux X11**: XInput2 raw key events.
+  Key names come from the first (unshifted) keysym of each key, so with a
+  non-Latin primary layout (Arabic, Cyrillic, ...) shortcuts are dropped, not
+  recorded under a wrong name. macOS names keys from the current layout's
+  base character (Command+C on Dvorak reads `C`), falling back to the US
+  layout.
   **Wayland**: not available, the option is ignored.
 
 ### Streaming the recording (web)

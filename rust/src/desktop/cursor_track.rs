@@ -84,7 +84,7 @@ pub(crate) fn click_line(t: f64, x: f64, y: f64, button: u8) -> String {
 
 /// A modifier held with a key. Ordered as written to the track: ctrl, alt,
 /// shift, cmd (⌘ on macOS, Super/Win elsewhere).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mod {
     Ctrl,
     Alt,
