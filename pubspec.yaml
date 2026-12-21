@@ -1,6 +1,6 @@
 name: bixat_screen_recorder
 description: "Screen recording for Flutter on Android, iOS, macOS, Windows, Linux and web, with microphone and system audio. Outputs MP4."
-version: 0.5.0
+version: 0.6.0
 repository: https://github.com/bixat/bixat_screen_recorder
 issue_tracker: https://github.com/bixat/bixat_screen_recorder/issues
 topics:

@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/services.dart';
 
 import '../models.dart';
@@ -31,6 +33,17 @@ class ChannelRecorder extends RecorderPlatform {
   @override
   Future<bool> requestPermission() async =>
       await _invoke<bool>('requestPermission') ?? false;
+
+  @override
+  Future<bool> hasInputMonitoringPermission() async => !Platform.isMacOS
+      ? true
+      : await _invoke<bool>('hasInputMonitoringPermission') ?? false;
+
+  /// macOS: shows the Input Monitoring prompt the first time.
+  @override
+  Future<bool> requestInputMonitoringPermission() async => !Platform.isMacOS
+      ? true
+      : await _invoke<bool>('requestInputMonitoringPermission') ?? false;
 
   @override
   Future<List<RecorderDisplay>> getDisplays() async {

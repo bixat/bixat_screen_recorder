@@ -14,3 +14,9 @@ s	12.3456789	0.0078125	1.5	pointingHand	{"t":12.345679,"x":0.007812,"y":1.500000
 s	0.0000005	2.0000005	0.0000125	crosshair	{"t":0.000000,"x":2.000001,"y":0.000013,"k":"crosshair"}
 s	1.0000025	0	0	resizeUpDown	{"t":1.000002,"x":0.000000,"y":0.000000,"k":"resizeUpDown"}
 s	nan	inf	-inf	closedHand	{"t":0.000000,"x":0.000000,"y":0.000000,"k":"closedHand"}
+# Keys: k, t, key, mods (comma-separated, "-" for none), "-", line.
+k	1	K	shift,cmd	-	{"t":1.000000,"key":"K","mods":["shift","cmd"]}
+k	0.5	Esc	-	-	{"t":0.500000,"key":"Esc","mods":[]}
+k	2	F5	ctrl,alt,shift,cmd	-	{"t":2.000000,"key":"F5","mods":["ctrl","alt","shift","cmd"]}
+k	3.5	"	cmd	-	{"t":3.500000,"key":"\"","mods":["cmd"]}
+k	4	\	ctrl	-	{"t":4.000000,"key":"\\","mods":["ctrl"]}

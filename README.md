@@ -101,6 +101,7 @@ dialog (Android, iOS, web, Wayland) and is instant.
 | `outputPath`    | temp    | Not used on web. |
 | `excludeThisApp` | false | **macOS and Windows.** Exclude this app's windows (e.g. a countdown or stop overlay) from the recording. With ScreenCaptureKit on macOS 13+ this also excludes this app's audio. Ignored when `onlyThisApp` is true, and **ignored on Linux** (X11 can't leave a window out: hide it). |
 | `cursorTrackPath` | null  | **Desktop** (macOS, Windows, Linux). Writes the cursor and clicks to this file while recording. See [Cursor track](#cursor-track-desktop). |
+| `captureKeys` | false | **Desktop** (needs `cursorTrackPath`). Also writes keyboard shortcuts to the cursor track. See [Keyboard shortcuts](#keyboard-shortcuts-desktop). |
 | `onlyThisApp`   | false   | **macOS only.** Record only this app's windows and sound. See [Recording only your app (macOS)](#recording-only-your-app-macos). |
 | `onWebChunk`    | null    | **Web only.** Receives the recording in pieces while it records. See [Streaming the recording (web)](#streaming-the-recording-web). |
 | `keepWebChunks` | true    | **Web only.** `false` keeps nothing in the tab; `stop()` then returns no `bytes`/`url`. |
@@ -139,6 +140,36 @@ zoom to the cursor.
 * With `showCursor: true`, or on Wayland when the compositor sends no
   separate cursor, the cursor is filmed into the video
   (`RecordedVideo.cursorEmbedded` is true) and the file has no samples.
+
+### Keyboard shortcuts (desktop)
+With `captureKeys: true` (and a `cursorTrackPath`) the track also gets lines
+like
+
+```
+{"t":1.000000,"key":"K","mods":["cmd","shift"]}
+```
+
+`mods` are ordered `ctrl, alt, shift, cmd` (`cmd` is Command on macOS and
+Win/Super elsewhere). `key` is `A`-`Z`, `0`-`9`, `Esc`, `Enter`, `Tab`,
+`Space`, `Backspace`, `Delete`, `Up`, `Down`, `Left`, `Right`, `F1`-`F24`, or
+the unshifted character of a punctuation key.
+
+**Privacy rule.** A press is written only if Ctrl, Alt or Cmd/Win is held, or
+the key is Esc or F1-F24. Typed characters, Shift-only characters and Enter,
+Tab, arrows and Backspace on their own are never written, so a password
+typed anywhere is not recorded and its length is not revealed. The filter
+runs in the OS keyboard hook, before a press is queued or written. Time spent
+paused is left out like the rest of the track. On Windows, Ctrl+Alt without
+Win is treated as AltGr and dropped.
+
+* **macOS** needs the **Input Monitoring** permission (System Settings,
+  Privacy & Security). Check it with
+  `BixatScreenRecorder.hasInputMonitoringPermission()` and ask with
+  `requestInputMonitoringPermission()` before recording; without it no keys
+  are written (the recording is not affected). The grant may need an app
+  restart. Both return true on other platforms.
+* **Windows**: a `WH_KEYBOARD_LL` hook. **Linux X11**: XInput2 raw key events.
+  **Wayland**: not available, the option is ignored.
 
 ### Streaming the recording (web)
 For long recordings, or to upload while recording (for example S3 multipart

@@ -7,6 +7,11 @@
 //!   clients the server sends raw events only while no client grabs the
 //!   pointer, so clicks during window-manager focus clicks, menus and drags
 //!   would be lost.
+//! * Keys (`capture_keys`): XInput2 raw key presses on the same connection.
+//!   The keysym of a key is its unshifted one (group 1, level 1 of the core
+//!   keyboard mapping); modifiers come from the pointer query's mask. The
+//!   privacy filter ([`keep_key`]) runs right here, before a press reaches
+//!   the writer: typed characters are never queued or written.
 //! * Kind: the XFixes cursor name (Xcursor names the theme cursors it
 //!   loads), updated by XFixes cursor-change events.
 //!
@@ -15,7 +20,9 @@
 
 use super::host_time_now;
 use crate::desktop::common::pause::PauseClock;
-use crate::desktop::cursor_input::{normalize, x11_button, x11_kind, MonitorRect};
+use crate::desktop::cursor_input::{
+    keep_key, mods_from, normalize, x11_button, x11_key_name, x11_kind, MonitorRect,
+};
 use crate::desktop::cursor_track::{CursorKind, CursorTrackWriter};
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
@@ -50,6 +57,7 @@ impl X11CursorTracker {
     pub(crate) fn start(
         path: &str,
         area: MonitorRect,
+        capture_keys: bool,
         pauses: Arc<PauseClock>,
     ) -> anyhow::Result<Self> {
         let writer: SharedWriter = Arc::new(Mutex::new(
@@ -57,7 +65,7 @@ impl X11CursorTracker {
         ));
         let (conn, screen) = x11rb::connect(None)?;
         let root = conn.setup().roots[screen].root;
-        let input = Input::open(conn, root)?;
+        let input = Input::open(conn, root, capture_keys)?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread = std::thread::Builder::new()
             .name("bixat-cursor".into())
@@ -110,21 +118,35 @@ struct Input {
     xi_version: Option<(u16, u16)>,
     kind: CursorKind,
     atom_kinds: HashMap<Atom, CursorKind>,
+    /// Raw key presses are selected: shortcuts are tracked.
+    keys: bool,
+    /// The core keyboard mapping: first keycode, keysyms per keycode and
+    /// the keysyms.
+    keymap: (u8, usize, Vec<u32>),
 }
 
 impl Input {
-    fn open(conn: RustConnection, root: Window) -> anyhow::Result<Self> {
+    fn open(conn: RustConnection, root: Window, capture_keys: bool) -> anyhow::Result<Self> {
         let mut input = Self {
             conn,
             root,
             xi_version: None,
             kind: CursorKind::Arrow,
             atom_kinds: HashMap::new(),
+            keys: capture_keys,
+            keymap: (0, 0, Vec::new()),
         };
         // Without XInput2 the track has no clicks; without XFixes every
         // sample is an arrow. Neither stops the recording.
         if let Err(e) = input.select_raw_clicks() {
             eprintln!("bixat_screen_recorder: no click tracking (XInput2): {e}");
+            input.keys = false;
+        }
+        if input.keys {
+            if let Err(e) = input.load_keymap() {
+                eprintln!("bixat_screen_recorder: no shortcut capture: {e}");
+                input.keys = false;
+            }
         }
         if let Err(e) = input.select_cursor_changes() {
             eprintln!("bixat_screen_recorder: no cursor shapes (XFixes): {e}");
@@ -155,11 +177,36 @@ impl Input {
                 self.root,
                 &[xinput::EventMask {
                     deviceid: xinput::Device::ALL_MASTER.into(),
-                    mask: vec![xinput::XIEventMask::RAW_BUTTON_PRESS],
+                    mask: vec![if self.keys {
+                        xinput::XIEventMask::RAW_BUTTON_PRESS | xinput::XIEventMask::RAW_KEY_PRESS
+                    } else {
+                        xinput::XIEventMask::RAW_BUTTON_PRESS
+                    }],
                 }],
             )?
             .check()?;
         Ok(())
+    }
+
+    fn load_keymap(&mut self) -> anyhow::Result<()> {
+        let setup = self.conn.setup();
+        let (min, max) = (setup.min_keycode, setup.max_keycode);
+        let reply = self
+            .conn
+            .get_keyboard_mapping(min, max - min + 1)?
+            .reply()?;
+        self.keymap = (min, usize::from(reply.keysyms_per_keycode), reply.keysyms);
+        Ok(())
+    }
+
+    /// The track's name for `keycode`'s unshifted key.
+    fn key_name(&self, keycode: u32) -> Option<String> {
+        let (min, per, syms) = &self.keymap;
+        let index = usize::try_from(keycode)
+            .ok()?
+            .checked_sub(usize::from(*min))?
+            * per;
+        x11_key_name(*syms.get(index)?)
     }
 
     fn select_cursor_changes(&mut self) -> anyhow::Result<()> {
@@ -205,6 +252,35 @@ impl Input {
         ))
     }
 
+    /// Writes the press of `keycode` if it is a shortcut. The filter runs
+    /// before the writer sees the key.
+    fn shortcut(&self, writer: &SharedWriter, now: f64, keycode: u32) {
+        let Some(key) = self.key_name(keycode) else {
+            return;
+        };
+        let Some(mask) = self
+            .conn
+            .query_pointer(self.root)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| u16::from(r.mask))
+        else {
+            return;
+        };
+        // Shift, Control, Mod1 (Alt), Mod4 (Super).
+        let mods = mods_from(
+            mask & 0x04 != 0,
+            mask & 0x08 != 0,
+            mask & 0x01 != 0,
+            mask & 0x40 != 0,
+        );
+        if keep_key(&key, &mods) {
+            if let Ok(mut w) = writer.lock() {
+                w.key(now, &key, &mods);
+            }
+        }
+    }
+
     fn run(mut self, writer: &SharedWriter, area: MonitorRect, stop: &AtomicBool) {
         let fd = self.conn.stream().as_raw_fd();
         let mut next_sample = host_time_now();
@@ -229,6 +305,17 @@ impl Input {
                                 w.click(now, x, y, b);
                             }
                         }
+                    }
+                    Event::XinputRawKeyPress(e) if self.keys => {
+                        let now = host_time_now();
+                        let repeat =
+                            u32::from(e.flags) & u32::from(xinput::KeyEventFlags::KEY_REPEAT) != 0;
+                        if !repeat {
+                            self.shortcut(writer, now, e.detail);
+                        }
+                    }
+                    Event::MappingNotify(_) if self.keys => {
+                        let _ = self.load_keymap();
                     }
                     Event::XfixesCursorNotify(e) => self.kind = self.kind_of(e.name),
                     _ => {}
@@ -278,7 +365,7 @@ mod tests {
         }
         let (conn, screen) = x11rb::connect(None).expect("connect to the test X server");
         let root = conn.setup().roots[screen].root;
-        let input = Input::open(conn, root).unwrap();
+        let input = Input::open(conn, root, false).unwrap();
         let version = input.xi_version.expect("XInput 2");
         assert!(version >= (2, 1), "negotiated XInput {version:?}");
     }

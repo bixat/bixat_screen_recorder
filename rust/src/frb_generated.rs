@@ -524,6 +524,7 @@ impl SseDecode for crate::api::recorder::RecordingConfig {
         let mut var_audio = <crate::api::recorder::AudioMode>::sse_decode(deserializer);
         let mut var_excludeThisApp = <bool>::sse_decode(deserializer);
         let mut var_cursorTrackPath = <Option<String>>::sse_decode(deserializer);
+        let mut var_captureKeys = <bool>::sse_decode(deserializer);
         return crate::api::recorder::RecordingConfig {
             output_path: var_outputPath,
             fps: var_fps,
@@ -534,6 +535,7 @@ impl SseDecode for crate::api::recorder::RecordingConfig {
             audio: var_audio,
             exclude_this_app: var_excludeThisApp,
             cursor_track_path: var_cursorTrackPath,
+            capture_keys: var_captureKeys,
         };
     }
 }
@@ -703,6 +705,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::recorder::RecordingConfig {
             self.audio.into_into_dart().into_dart(),
             self.exclude_this_app.into_into_dart().into_dart(),
             self.cursor_track_path.into_into_dart().into_dart(),
+            self.capture_keys.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -902,6 +905,7 @@ impl SseEncode for crate::api::recorder::RecordingConfig {
         <crate::api::recorder::AudioMode>::sse_encode(self.audio, serializer);
         <bool>::sse_encode(self.exclude_this_app, serializer);
         <Option<String>>::sse_encode(self.cursor_track_path, serializer);
+        <bool>::sse_encode(self.capture_keys, serializer);
     }
 }
 

@@ -125,6 +125,15 @@ class RecordingConfig {
   /// metadata on Wayland. `None` tracks nothing.
   final String? cursorTrackPath;
 
+  /// Also write keyboard shortcuts into the cursor track (needs
+  /// `cursor_track_path`): `{"t":…,"key":"K","mods":["cmd","shift"]}`. Only
+  /// presses with Ctrl, Alt or Win/Super held, and Esc and F1–F24, are
+  /// written; typed characters, Shift-only presses and Enter, Tab, arrows
+  /// and Backspace alone never are (the filter runs in the OS hook, before
+  /// anything is queued). Ignored on Wayland, which has no global key
+  /// events.
+  final bool captureKeys;
+
   const RecordingConfig({
     required this.outputPath,
     required this.fps,
@@ -135,6 +144,7 @@ class RecordingConfig {
     required this.audio,
     required this.excludeThisApp,
     this.cursorTrackPath,
+    required this.captureKeys,
   });
 
   @override
@@ -147,7 +157,8 @@ class RecordingConfig {
       bitrateKbps.hashCode ^
       audio.hashCode ^
       excludeThisApp.hashCode ^
-      cursorTrackPath.hashCode;
+      cursorTrackPath.hashCode ^
+      captureKeys.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -162,7 +173,8 @@ class RecordingConfig {
           bitrateKbps == other.bitrateKbps &&
           audio == other.audio &&
           excludeThisApp == other.excludeThisApp &&
-          cursorTrackPath == other.cursorTrackPath;
+          cursorTrackPath == other.cursorTrackPath &&
+          captureKeys == other.captureKeys;
 }
 
 class RecordingResult {

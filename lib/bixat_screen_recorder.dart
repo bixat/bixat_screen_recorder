@@ -55,6 +55,17 @@ class BixatScreenRecorder {
   /// on every [start].
   static Future<bool> requestPermission() => _platform.requestPermission();
 
+  /// macOS: whether the app may listen to keyboard shortcuts (Input
+  /// Monitoring), needed for [RecordingOptions.captureKeys]. True on every
+  /// other platform.
+  static Future<bool> hasInputMonitoringPermission() =>
+      _platform.hasInputMonitoringPermission();
+
+  /// macOS: asks for Input Monitoring (system prompt the first time; the
+  /// grant may need an app restart). True on every other platform.
+  static Future<bool> requestInputMonitoringPermission() =>
+      _platform.requestInputMonitoringPermission();
+
   /// Displays that can be recorded. Only populated on macOS, Windows, Linux.
   static Future<List<RecorderDisplay>> getDisplays() => _platform.getDisplays();
 
@@ -77,7 +88,8 @@ class BixatScreenRecorder {
   /// On web, call this directly from a click/tap handler without awaiting
   /// anything first: Safari only opens the screen picker during a user
   /// gesture.
-  static Future<void> start([RecordingOptions options = const RecordingOptions()]) async {
+  static Future<void> start(
+      [RecordingOptions options = const RecordingOptions()]) async {
     if (_recording) {
       throw ScreenRecorderException(
           'already_recording', 'A recording is already in progress');

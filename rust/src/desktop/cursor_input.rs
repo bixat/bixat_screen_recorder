@@ -3,7 +3,100 @@
 //! position to the recorded monitor, and the OS cursor → [`CursorKind`]
 //! tables. Compiled on every OS so their tests run on any host.
 
-use super::cursor_track::CursorKind;
+use super::cursor_track::{CursorKind, Mod};
+
+/// Whether a key press may be recorded: only shortcuts, never typed text.
+/// True iff ctrl, alt or cmd is held, or the key is Esc or F1–F24. Plain
+/// characters, Shift-only characters and Enter/Tab/arrows/Backspace/Delete
+/// alone are dropped: shown alone they are noise, and they would reveal a
+/// password's length. Every backend applies this at its hook, before
+/// anything is queued or written. The macOS `keepKey` matches it.
+pub(crate) fn keep_key(key: &str, mods: &[Mod]) -> bool {
+    mods.iter()
+        .any(|m| matches!(m, Mod::Ctrl | Mod::Alt | Mod::Cmd))
+        || key == "Esc"
+        || key.strip_prefix('F').is_some_and(|n| {
+            n.bytes().all(|b| b.is_ascii_digit()) && matches!(n.parse::<u8>(), Ok(1..=24))
+        })
+}
+
+/// The modifiers that are held, in track order (ctrl, alt, shift, cmd).
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+pub(crate) fn mods_from(ctrl: bool, alt: bool, shift: bool, cmd: bool) -> Vec<Mod> {
+    [
+        (ctrl, Mod::Ctrl),
+        (alt, Mod::Alt),
+        (shift, Mod::Shift),
+        (cmd, Mod::Cmd),
+    ]
+    .into_iter()
+    .filter_map(|(held, m)| held.then_some(m))
+    .collect()
+}
+
+/// Ctrl + Alt without Win: how Windows reports AltGr, which types
+/// characters on many layouts (`@`, `€`). Such a press is not a shortcut
+/// and is dropped, so a password typed with AltGr is never recorded.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn is_altgr_like(mods: &[Mod]) -> bool {
+    mods.contains(&Mod::Ctrl) && mods.contains(&Mod::Alt) && !mods.contains(&Mod::Cmd)
+}
+
+/// The track's name for a Windows virtual-key code; `None` for modifiers
+/// and keys without a name.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn windows_key_name(vk: u32) -> Option<String> {
+    let name = match vk {
+        0x30..=0x39 | 0x41..=0x5A => return Some(char::from(vk as u8).to_string()),
+        0x1B => "Esc",
+        0x0D => "Enter",
+        0x09 => "Tab",
+        0x20 => "Space",
+        0x08 => "Backspace",
+        0x2E => "Delete",
+        0x25 => "Left",
+        0x26 => "Up",
+        0x27 => "Right",
+        0x28 => "Down",
+        0x70..=0x87 => return Some(format!("F{}", vk - 0x6F)),
+        0xBA => ";",
+        0xBB => "=",
+        0xBC => ",",
+        0xBD => "-",
+        0xBE => ".",
+        0xBF => "/",
+        0xC0 => "`",
+        0xDB => "[",
+        0xDC => "\\",
+        0xDD => "]",
+        0xDE => "'",
+        _ => return None,
+    };
+    Some(name.to_string())
+}
+
+/// The track's name for an X11 keysym (the unshifted one of the key);
+/// `None` for modifiers, no symbol and non-ASCII keys.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn x11_key_name(keysym: u32) -> Option<String> {
+    let name = match keysym {
+        0x20 => "Space",
+        0x61..=0x7a => return Some(char::from(keysym as u8).to_ascii_uppercase().to_string()),
+        0x21..=0x7e => return Some(char::from(keysym as u8).to_string()),
+        0xff1b => "Esc",
+        0xff0d | 0xff8d => "Enter",
+        0xff09 => "Tab",
+        0xff08 => "Backspace",
+        0xffff => "Delete",
+        0xff51 => "Left",
+        0xff52 => "Up",
+        0xff53 => "Right",
+        0xff54 => "Down",
+        0xffbe..=0xffd5 => return Some(format!("F{}", keysym - 0xffbd)),
+        _ => return None,
+    };
+    Some(name.to_string())
+}
 
 /// A monitor in the pointer's coordinate space (Windows: physical pixels of
 /// the virtual screen; X11: root-window pixels).
@@ -283,5 +376,117 @@ mod tests {
         for wheel_or_side in [4, 5, 6, 7, 8, 9] {
             assert_eq!(x11_button(wheel_or_side), None);
         }
+    }
+
+    #[test]
+    fn plain_letters_are_dropped() {
+        for key in ["A", "K", "Z", "0", "9", "Space", ",", "/"] {
+            assert!(!keep_key(key, &[]), "{key}");
+        }
+    }
+
+    #[test]
+    fn shift_only_is_dropped() {
+        for key in ["A", "1", ";", "Space", "Tab"] {
+            assert!(!keep_key(key, &[Mod::Shift]), "{key}");
+        }
+    }
+
+    #[test]
+    fn enter_alone_is_dropped() {
+        for key in [
+            "Enter",
+            "Tab",
+            "Backspace",
+            "Delete",
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+        ] {
+            assert!(!keep_key(key, &[]), "{key}");
+            assert!(!keep_key(key, &[Mod::Shift]), "shift {key}");
+        }
+    }
+
+    #[test]
+    fn cmd_k_is_kept() {
+        assert!(keep_key("K", &[Mod::Cmd]));
+        assert!(keep_key("K", &[Mod::Shift, Mod::Cmd]));
+        assert!(keep_key("C", &[Mod::Ctrl]));
+        assert!(keep_key("Tab", &[Mod::Alt]));
+        assert!(keep_key("Left", &[Mod::Cmd]));
+    }
+
+    #[test]
+    fn esc_and_f5_alone_are_kept() {
+        for key in ["Esc", "F1", "F5", "F12", "F24"] {
+            assert!(keep_key(key, &[]), "{key}");
+        }
+        // Not function keys.
+        for key in ["F", "F0", "F25", "F5x", "f5"] {
+            assert!(!keep_key(key, &[]), "{key}");
+        }
+    }
+
+    #[test]
+    fn windows_virtual_keys_have_names() {
+        assert_eq!(windows_key_name(0x4B), Some("K".into()));
+        assert_eq!(windows_key_name(0x35), Some("5".into()));
+        assert_eq!(windows_key_name(0x1B), Some("Esc".into()));
+        assert_eq!(windows_key_name(0x0D), Some("Enter".into()));
+        assert_eq!(windows_key_name(0x20), Some("Space".into()));
+        assert_eq!(windows_key_name(0x25), Some("Left".into()));
+        assert_eq!(windows_key_name(0x28), Some("Down".into()));
+        assert_eq!(windows_key_name(0x74), Some("F5".into()));
+        assert_eq!(windows_key_name(0x87), Some("F24".into()));
+        assert_eq!(windows_key_name(0xBC), Some(",".into()));
+        assert_eq!(windows_key_name(0xDE), Some("'".into()));
+        // Modifiers alone, unknown keys.
+        assert_eq!(windows_key_name(0x11), None);
+        assert_eq!(windows_key_name(0x5B), None);
+        assert_eq!(windows_key_name(0xFF), None);
+    }
+
+    #[test]
+    fn x11_keysyms_have_names() {
+        assert_eq!(x11_key_name(0x6b), Some("K".into())); // k
+        assert_eq!(x11_key_name(0x4b), Some("K".into())); // K
+        assert_eq!(x11_key_name(0x35), Some("5".into()));
+        assert_eq!(x11_key_name(0x20), Some("Space".into()));
+        assert_eq!(x11_key_name(0x2c), Some(",".into()));
+        assert_eq!(x11_key_name(0xff1b), Some("Esc".into()));
+        assert_eq!(x11_key_name(0xff0d), Some("Enter".into()));
+        assert_eq!(x11_key_name(0xff8d), Some("Enter".into()));
+        assert_eq!(x11_key_name(0xff09), Some("Tab".into()));
+        assert_eq!(x11_key_name(0xff08), Some("Backspace".into()));
+        assert_eq!(x11_key_name(0xffff), Some("Delete".into()));
+        assert_eq!(x11_key_name(0xff51), Some("Left".into()));
+        assert_eq!(x11_key_name(0xff54), Some("Down".into()));
+        assert_eq!(x11_key_name(0xffbe), Some("F1".into()));
+        assert_eq!(x11_key_name(0xffd5), Some("F24".into()));
+        // Shift_L, Control_L, Super_L, NoSymbol, a non-ASCII letter.
+        for sym in [0xffe1, 0xffe3, 0xffeb, 0, 0xe9] {
+            assert_eq!(x11_key_name(sym), None, "{sym:#x}");
+        }
+    }
+
+    #[test]
+    fn altgr_like_chords_are_recognised() {
+        assert!(is_altgr_like(&[Mod::Ctrl, Mod::Alt]));
+        assert!(is_altgr_like(&[Mod::Ctrl, Mod::Alt, Mod::Shift]));
+        assert!(!is_altgr_like(&[Mod::Ctrl]));
+        assert!(!is_altgr_like(&[Mod::Alt]));
+        assert!(!is_altgr_like(&[Mod::Ctrl, Mod::Alt, Mod::Cmd]));
+    }
+
+    #[test]
+    fn mods_are_ordered() {
+        assert_eq!(
+            mods_from(true, true, true, true),
+            [Mod::Ctrl, Mod::Alt, Mod::Shift, Mod::Cmd]
+        );
+        assert_eq!(mods_from(false, false, true, true), [Mod::Shift, Mod::Cmd]);
+        assert!(mods_from(false, false, false, false).is_empty());
     }
 }

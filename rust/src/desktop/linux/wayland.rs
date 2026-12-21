@@ -565,6 +565,7 @@ mod tests {
             audio: AudioMode::None,
             exclude_this_app: false,
             cursor_track_path: Some(dir.join("cursor.ndjson").to_string_lossy().into_owned()),
+            capture_keys: false,
         }
     }
 

@@ -91,8 +91,15 @@ class RunnerTests: XCTestCase {
     for row in golden.split(separator: "\n") where !row.hasPrefix("#") {
       let f = row.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
       XCTAssertEqual(f.count, 6, row.description)
-      guard f.count == 6, let t = Double(f[1]), let x = Double(f[2]), let y = Double(f[3])
-      else { continue }
+      guard f.count == 6, let t = Double(f[1]) else { continue }
+      if f[0] == "k" {
+        // Key: f[2] is the key, f[3] the mods ("-" for none).
+        let mods = f[3] == "-" ? [] : f[3].split(separator: ",").map(String.init)
+        XCTAssertEqual(InputMath.keyLine(t: t, key: f[2], mods: mods), f[5], row.description)
+        cases += 1
+        continue
+      }
+      guard let x = Double(f[2]), let y = Double(f[3]) else { continue }
       let line: String
       switch f[0] {
       case "s": line = InputMath.sampleLine(t: t, x: x, y: y, kind: f[4])
@@ -105,6 +112,56 @@ class RunnerTests: XCTestCase {
       cases += 1
     }
     XCTAssertGreaterThanOrEqual(cases, 8)
+  }
+
+  func testPlainLettersAreDropped() {
+    for key in ["A", "K", "Z", "0", "9", "Space", ",", "/"] {
+      XCTAssertFalse(InputMath.keepKey(key, mods: []), key)
+    }
+  }
+
+  func testShiftOnlyIsDropped() {
+    for key in ["A", "1", ";", "Space", "Tab"] {
+      XCTAssertFalse(InputMath.keepKey(key, mods: ["shift"]), key)
+    }
+  }
+
+  func testEnterAloneIsDropped() {
+    for key in ["Enter", "Tab", "Backspace", "Delete", "Up", "Down", "Left", "Right"] {
+      XCTAssertFalse(InputMath.keepKey(key, mods: []), key)
+      XCTAssertFalse(InputMath.keepKey(key, mods: ["shift"]), key)
+    }
+  }
+
+  func testCmdKIsKept() {
+    XCTAssertTrue(InputMath.keepKey("K", mods: ["cmd"]))
+    XCTAssertTrue(InputMath.keepKey("K", mods: ["shift", "cmd"]))
+    XCTAssertTrue(InputMath.keepKey("C", mods: ["ctrl"]))
+    XCTAssertTrue(InputMath.keepKey("Tab", mods: ["alt"]))
+  }
+
+  func testEscAndFunctionKeysAloneAreKept() {
+    for key in ["Esc", "F1", "F5", "F12", "F24"] {
+      XCTAssertTrue(InputMath.keepKey(key, mods: []), key)
+    }
+    for key in ["F", "F0", "F25", "F5x", "f5"] {
+      XCTAssertFalse(InputMath.keepKey(key, mods: []), key)
+    }
+  }
+
+  func testKeyCodesMapToNames() {
+    XCTAssertEqual(InputMath.keyName(forKeyCode: 40), "K")
+    XCTAssertEqual(InputMath.keyName(forKeyCode: 18), "1")
+    XCTAssertEqual(InputMath.keyName(forKeyCode: 53), "Esc")
+    XCTAssertEqual(InputMath.keyName(forKeyCode: 36), "Enter")
+    XCTAssertEqual(InputMath.keyName(forKeyCode: 51), "Backspace")
+    XCTAssertEqual(InputMath.keyName(forKeyCode: 96), "F5")
+    XCTAssertEqual(InputMath.keyName(forKeyCode: 43), ",")
+    XCTAssertEqual(InputMath.keyName(forKeyCode: 123), "Left")
+    XCTAssertNil(InputMath.keyName(forKeyCode: 55))  // Command
+    XCTAssertEqual(
+      InputMath.mods(control: true, alt: true, shift: true, command: true),
+      ["ctrl", "alt", "shift", "cmd"])
   }
 
   func testButtonMapping() {

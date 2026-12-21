@@ -455,8 +455,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   RecordingConfig dco_decode_recording_config(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return RecordingConfig(
       outputPath: dco_decode_String(arr[0]),
       fps: dco_decode_u_32(arr[1]),
@@ -467,6 +467,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       audio: dco_decode_audio_mode(arr[6]),
       excludeThisApp: dco_decode_bool(arr[7]),
       cursorTrackPath: dco_decode_opt_String(arr[8]),
+      captureKeys: dco_decode_bool(arr[9]),
     );
   }
 
@@ -674,6 +675,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_audio = sse_decode_audio_mode(deserializer);
     var var_excludeThisApp = sse_decode_bool(deserializer);
     var var_cursorTrackPath = sse_decode_opt_String(deserializer);
+    var var_captureKeys = sse_decode_bool(deserializer);
     return RecordingConfig(
         outputPath: var_outputPath,
         fps: var_fps,
@@ -683,7 +685,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         bitrateKbps: var_bitrateKbps,
         audio: var_audio,
         excludeThisApp: var_excludeThisApp,
-        cursorTrackPath: var_cursorTrackPath);
+        cursorTrackPath: var_cursorTrackPath,
+        captureKeys: var_captureKeys);
   }
 
   @protected
@@ -886,6 +889,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_audio_mode(self.audio, serializer);
     sse_encode_bool(self.excludeThisApp, serializer);
     sse_encode_opt_String(self.cursorTrackPath, serializer);
+    sse_encode_bool(self.captureKeys, serializer);
   }
 
   @protected

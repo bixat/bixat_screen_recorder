@@ -34,6 +34,7 @@ fn config(name: &str, audio: AudioMode) -> RecordingConfig {
         audio,
         exclude_this_app: false,
         cursor_track_path: None,
+        capture_keys: false,
     }
 }
 

@@ -21,6 +21,12 @@ public class BixatScreenRecorderPlugin: NSObject, FlutterPlugin {
             // Shows the system prompt the first time; macOS usually needs an
             // app restart before the grant takes effect.
             result(CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess())
+        case "hasInputMonitoringPermission":
+            result(CGPreflightListenEventAccess())
+        case "requestInputMonitoringPermission":
+            // Shows the system prompt the first time; the grant may need an
+            // app restart to take effect.
+            result(CGPreflightListenEventAccess() || CGRequestListenEventAccess())
         case "supportedAudioSources":
             result(MacScreenRecorder.supportedAudioSources)
         case "getDisplays":

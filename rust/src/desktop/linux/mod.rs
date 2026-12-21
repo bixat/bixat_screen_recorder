@@ -214,7 +214,7 @@ fn start_x11(
                 width: f64::from(crop_w),
                 height: f64::from(crop_h),
             };
-            X11CursorTracker::start(path, area, pauses.clone())
+            X11CursorTracker::start(path, area, config.capture_keys, pauses.clone())
         })
         .transpose()
         .map_err(|e| err(ErrorCode::Failed, format!("cursor track: {e}")))?;
