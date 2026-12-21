@@ -150,6 +150,28 @@ impl X11Modifiers {
     }
 }
 
+/// The tracked modifiers that the server's live modifier mask (the
+/// `query_pointer` state: Shift 0x01, Control 0x04, Mod1/Alt 0x08, Mod4/Super
+/// 0x40) also shows held. A missed raw release (VT switch, screen lock)
+/// leaves a modifier stuck in [`X11Modifiers`]; the intersection keeps it
+/// from turning later plain letters into shortcuts.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn confirm_mods(tracked: &[Mod], live_mask: u16) -> Vec<Mod> {
+    tracked
+        .iter()
+        .copied()
+        .filter(|m| {
+            let bit = match m {
+                Mod::Shift => 0x01,
+                Mod::Ctrl => 0x04,
+                Mod::Alt => 0x08,
+                Mod::Cmd => 0x40,
+            };
+            live_mask & bit != 0
+        })
+        .collect()
+}
+
 /// The keysym of `keycode` in a core keyboard mapping (`min` is the first
 /// keycode, `per` the keysyms per keycode): the first, unshifted, entry.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -589,5 +611,20 @@ mod tests {
         assert_eq!(keysym_for(11, 8, 2, &syms), None);
         assert_eq!(keysym_for(7, 8, 2, &syms), None);
         assert_eq!(keysym_for(8, 8, 0, &syms), Some(0x61));
+    }
+
+    #[test]
+    fn stuck_tracked_modifiers_are_dropped_by_the_live_mask() {
+        // Tracked ctrl (its release was missed), live mask without ctrl.
+        assert!(confirm_mods(&[Mod::Ctrl], 0).is_empty());
+        assert!(!keep_key("H", &confirm_mods(&[Mod::Ctrl], 0x01)));
+        // Both agree: kept, in order.
+        assert_eq!(
+            confirm_mods(&[Mod::Ctrl, Mod::Shift, Mod::Cmd], 0x01 | 0x04 | 0x40),
+            [Mod::Ctrl, Mod::Shift, Mod::Cmd]
+        );
+        // Live-only modifiers (not tracked) are not added.
+        assert_eq!(confirm_mods(&[Mod::Alt], 0x04 | 0x08), [Mod::Alt]);
+        assert!(confirm_mods(&[], 0xff).is_empty());
     }
 }

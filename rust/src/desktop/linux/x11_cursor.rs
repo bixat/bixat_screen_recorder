@@ -21,7 +21,8 @@
 use super::host_time_now;
 use crate::desktop::common::pause::PauseClock;
 use crate::desktop::cursor_input::{
-    keep_key, keysym_for, normalize, x11_button, x11_key_name, x11_kind, MonitorRect, X11Modifiers,
+    confirm_mods, keep_key, keysym_for, normalize, x11_button, x11_key_name, x11_kind, MonitorRect,
+    X11Modifiers,
 };
 use crate::desktop::cursor_track::{CursorKind, CursorTrackWriter};
 use std::collections::HashMap;
@@ -266,7 +267,18 @@ impl Input {
         let Some(key) = x11_key_name(sym) else {
             return;
         };
-        let mods = self.modifiers.mods();
+        // Tracked modifiers that the live mask confirms: a modifier stuck
+        // after a missed release must not turn plain letters into shortcuts.
+        let Some(mask) = self
+            .conn
+            .query_pointer(self.root)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| u16::from(r.mask))
+        else {
+            return;
+        };
+        let mods = confirm_mods(&self.modifiers.mods(), mask);
         if keep_key(&key, &mods) {
             if let Ok(mut w) = writer.lock() {
                 w.key(now, &key, &mods);
